@@ -1,0 +1,7 @@
+def accel_add(A: T.Buffer((4, 4), "int32"), B: T.Buffer((4, 4), "int32"), C: T.Buffer((4, 4), "int32")):
+    T.accel_config()
+    for i in range(4):
+        for j in range(4):
+            T.accel_compute()
+            C[i, j] = A[i, j] + B[i, j]
+    T.accel_release()
