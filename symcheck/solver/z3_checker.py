@@ -1,0 +1,256 @@
+"""按需位精确 SMT 等价性校验器（结构快速路径 + Z3 QF_BV + 最小反例定位）。"""
+
+from __future__ import annotations
+from dataclasses import dataclass, field
+from pathlib import Path
+import time
+from typing import Dict, Optional, Tuple
+
+import z3
+
+from symcheck.core.errors import (
+    MemoryViolationError,
+    ProtocolViolationError,
+    UnsupportedConstructError,
+)
+from symcheck.core.executor import ExecutionResult, execute
+from symcheck.core.expr_graph import ExprGraph, ExprNode
+from symcheck.frontends.mlir_frontend import parse_mlir
+from symcheck.frontends.tir_frontend import parse_tir
+
+
+@dataclass
+class CheckReport:
+    status: str  # PASS | FAIL_SEMANTIC | FAIL_MEMORY | FAIL_PROTOCOL | UNSUPPORTED | UNKNOWN
+    detail: str
+    total_cells: int = 0
+    fast_path_hits: int = 0
+    z3_calls: int = 0
+    parse_ms: float = 0.0
+    exec_ms: float = 0.0
+    solve_ms: float = 0.0
+    total_ms: float = 0.0
+    location: Optional[str] = None
+    counterexample: Optional[Dict] = None
+
+    def to_dict(self) -> Dict:
+        return {
+            "status": self.status,
+            "detail": self.detail,
+            "total_cells": self.total_cells,
+            "fast_path_hits": self.fast_path_hits,
+            "z3_calls": self.z3_calls,
+            "parse_ms": round(self.parse_ms, 3),
+            "exec_ms": round(self.exec_ms, 3),
+            "solve_ms": round(self.solve_ms, 3),
+            "total_ms": round(self.total_ms, 3),
+            "location": self.location,
+            "counterexample": self.counterexample,
+        }
+
+
+def _translate_graph(graph: ExprGraph, sym_vars: Dict[str, z3.BitVecRef]) -> Dict[int, z3.BitVecRef]:
+    vals: Dict[int, z3.BitVecRef] = {}
+    for node in graph.nodes:
+        if node.op == "sym":
+            slot = str(node.value)
+            if slot not in sym_vars:
+                sym_vars[slot] = z3.BitVec(slot, node.bits)
+            vals[node.id] = sym_vars[slot]
+        elif node.op == "const":
+            vals[node.id] = z3.BitVecVal(int(node.value), node.bits)
+        else:
+            lhs = vals[node.operands[0]]
+            rhs = vals[node.operands[1]]
+            if node.op == "bv_add":
+                vals[node.id] = lhs + rhs
+            elif node.op == "bv_sub":
+                vals[node.id] = lhs - rhs
+            elif node.op == "bv_mul":
+                vals[node.id] = lhs * rhs
+            else:
+                raise ValueError(f"未知位向量节点操作: {node.op}")
+    return vals
+
+
+def _find_minimal_model(
+    s_expr: z3.BitVecRef,
+    t_expr: z3.BitVecRef,
+    sym_vars: Dict[str, z3.BitVecRef],
+    fallback_model: z3.ModelRef,
+    timeout_ms: int = 800,
+) -> z3.ModelRef:
+    """优先寻找小非负整数反例（0..4），使反例直观易读。"""
+    # 先尝试在 [0, 3] 小范围内直接求解，速度快且结果极简
+    small_solver = z3.SolverFor("QF_BV")
+    small_solver.set(timeout=timeout_ms)
+    small_solver.add(s_expr != t_expr)
+    for var in sym_vars.values():
+        small_solver.add(z3.UGE(var, 0), z3.ULE(var, 3))
+    if small_solver.check() == z3.sat:
+        return small_solver.model()
+    return fallback_model
+
+
+def check_equivalence(
+    source_path: Path,
+    target_path: Path,
+    *,
+    use_fast_path: bool = True,
+    timeout_ms: int = 5000,
+) -> CheckReport:
+    t0 = time.perf_counter()
+
+    # 1. 双前端解析
+    try:
+        src_prog = parse_tir(source_path) if source_path.suffix == ".tir" else parse_mlir(source_path)
+        tgt_prog = parse_mlir(target_path) if target_path.suffix == ".mlir" else parse_tir(target_path)
+    except UnsupportedConstructError as exc:
+        dt = (time.perf_counter() - t0) * 1000
+        return CheckReport(
+            status="UNSUPPORTED",
+            detail=exc.message,
+            parse_ms=dt,
+            total_ms=dt,
+            location=str(exc.origin) if exc.origin else None,
+        )
+    t1 = time.perf_counter()
+
+    # 校验参数签名一致性
+    if len(src_prog.arg_buffers) != len(tgt_prog.arg_buffers):
+        dt = (time.perf_counter() - t0) * 1000
+        return CheckReport(
+            status="FAIL_SEMANTIC",
+            detail=f"参数个数不匹配: 源 {len(src_prog.arg_buffers)} vs 目标 {len(tgt_prog.arg_buffers)}",
+            parse_ms=(t1 - t0) * 1000,
+            total_ms=dt,
+        )
+    for idx, (sb, tb) in enumerate(zip(src_prog.arg_buffers, tgt_prog.arg_buffers)):
+        if sb.shape != tb.shape or sb.bits != tb.bits:
+            dt = (time.perf_counter() - t0) * 1000
+            return CheckReport(
+                status="FAIL_SEMANTIC",
+                detail=f"参数 {idx} 形状或位宽不匹配: {sb.shape}/i{sb.bits} vs {tb.shape}/i{tb.bits}",
+                parse_ms=(t1 - t0) * 1000,
+                total_ms=dt,
+            )
+
+    # 2. 混合具体-符号执行（同步进行内存安全与协议状态机检查）
+    try:
+        src_res: ExecutionResult = execute(src_prog)
+        tgt_res: ExecutionResult = execute(tgt_prog)
+    except MemoryViolationError as exc:
+        t2 = time.perf_counter()
+        return CheckReport(
+            status="FAIL_MEMORY",
+            detail=f"[{exc.code}] {exc.message}",
+            parse_ms=(t1 - t0) * 1000,
+            exec_ms=(t2 - t1) * 1000,
+            total_ms=(t2 - t0) * 1000,
+            location=str(exc.origin) if exc.origin else None,
+        )
+    except ProtocolViolationError as exc:
+        t2 = time.perf_counter()
+        return CheckReport(
+            status="FAIL_PROTOCOL",
+            detail=f"[{exc.code}] {exc.message}",
+            parse_ms=(t1 - t0) * 1000,
+            exec_ms=(t2 - t1) * 1000,
+            total_ms=(t2 - t0) * 1000,
+            location=str(exc.origin) if exc.origin else None,
+        )
+    t2 = time.perf_counter()
+
+    # 3. 两级按需等价性校验（Fast-Path 结构比对 -> Z3 QF_BV 求解）
+    cells = sorted(src_res.outputs.keys())
+    fast_hits = 0
+    z3_calls = 0
+
+    sym_vars: Dict[str, z3.BitVecRef] = {}
+    src_z3_cache: Optional[Dict[int, z3.BitVecRef]] = None
+    tgt_z3_cache: Optional[Dict[int, z3.BitVecRef]] = None
+
+    for cell in cells:
+        s_node: ExprNode = src_res.outputs[cell]
+        t_node: ExprNode = tgt_res.outputs[cell]
+
+        if use_fast_path and s_node.signature == t_node.signature:
+            fast_hits += 1
+            continue
+
+        # 惰性翻译整个 DAG 到 Z3（仅在真正需要调用 Z3 时构建一次）
+        if src_z3_cache is None:
+            src_z3_cache = _translate_graph(src_res.graph, sym_vars)
+            tgt_z3_cache = _translate_graph(tgt_res.graph, sym_vars)
+
+        z3_calls += 1
+        s_bv = src_z3_cache[s_node.id]
+        t_bv = tgt_z3_cache[t_node.id]
+
+        solver = z3.SolverFor("QF_BV")
+        solver.set(timeout=timeout_ms)
+        solver.add(z3.Distinct(s_bv, t_bv))
+        res = solver.check()
+
+        if res == z3.sat:
+            model = _find_minimal_model(s_bv, t_bv, sym_vars, solver.model())
+            exp_val = model.eval(s_bv, model_completion=True).as_signed_long()
+            act_val = model.eval(t_bv, model_completion=True).as_signed_long()
+            # 仅提取非零输入，反例摘要更清晰
+            nonzero_inputs = {}
+            for k, v in sorted(sym_vars.items()):
+                iv = model.eval(v, model_completion=True).as_signed_long()
+                if iv != 0:
+                    nonzero_inputs[k] = iv
+            src_orig = src_res.output_origins.get(cell)
+            tgt_orig = tgt_res.output_origins.get(cell)
+            tgt_loc = str(tgt_orig) if tgt_orig else f"{tgt_prog.source_file} (未写回)"
+            t3 = time.perf_counter()
+            return CheckReport(
+                status="FAIL_SEMANTIC",
+                detail=f"输出元素 C[{cell[0]},{cell[1]}] 不等价：期望 {exp_val}，实际 {act_val}",
+                total_cells=len(cells),
+                fast_path_hits=fast_hits,
+                z3_calls=z3_calls,
+                parse_ms=(t1 - t0) * 1000,
+                exec_ms=(t2 - t1) * 1000,
+                solve_ms=(t3 - t2) * 1000,
+                total_ms=(t3 - t0) * 1000,
+                location=tgt_loc,
+                counterexample={
+                    "cell": list(cell),
+                    "expected": exp_val,
+                    "actual": act_val,
+                    "src_origin": str(src_orig) if src_orig else "unwritten",
+                    "tgt_origin": tgt_loc,
+                    "src_expr": src_res.graph.format_expr(s_node),
+                    "tgt_expr": tgt_res.graph.format_expr(t_node),
+                    "nonzero_inputs": nonzero_inputs,
+                },
+            )
+        elif res == z3.unknown:
+            t3 = time.perf_counter()
+            return CheckReport(
+                status="UNKNOWN",
+                detail=f"元素 C[{cell[0]},{cell[1]}] 求解超时或无法判定: {solver.reason_unknown()}",
+                total_cells=len(cells),
+                fast_path_hits=fast_hits,
+                z3_calls=z3_calls,
+                parse_ms=(t1 - t0) * 1000,
+                exec_ms=(t2 - t1) * 1000,
+                solve_ms=(t3 - t2) * 1000,
+                total_ms=(t3 - t0) * 1000,
+            )
+
+    t3 = time.perf_counter()
+    return CheckReport(
+        status="PASS",
+        detail=f"全部 {len(cells)} 个输出元素等价且内存/协议安全（Fast-Path 命中 {fast_hits}，Z3 求解 {z3_calls}）",
+        total_cells=len(cells),
+        fast_path_hits=fast_hits,
+        z3_calls=z3_calls,
+        parse_ms=(t1 - t0) * 1000,
+        exec_ms=(t2 - t1) * 1000,
+        solve_ms=(t3 - t2) * 1000,
+        total_ms=(t3 - t0) * 1000,
+    )
