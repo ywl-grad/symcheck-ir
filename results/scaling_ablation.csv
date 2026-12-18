@@ -1,0 +1,17 @@
+workload,size,cells,fastpath_on_ms,fastpath_off_ms,speedup,fast_path_hits,z3_calls,status
+MatAdd_Direct,2,4,1.025,2.156,2.1,4,0,PASS
+MatAdd_Direct,4,16,1.044,4.563,4.37,16,0,PASS
+MatAdd_Direct,8,64,1.464,16.136,11.02,64,0,PASS
+MatAdd_Direct,16,256,3.424,57.65,16.84,256,0,PASS
+GEMM_Direct,2,4,1.404,2.208,1.57,4,0,PASS
+GEMM_Direct,4,16,1.797,5.66,3.15,16,0,PASS
+GEMM_Direct,8,64,4.499,23.783,5.29,64,0,PASS
+GEMM_Direct,16,256,31.054,127.193,4.1,256,0,PASS
+GEMM_Interchange,2,4,2.448,2.407,0.98,0,4,PASS
+GEMM_Interchange,4,16,5.694,5.61,0.99,0,16,PASS
+GEMM_Interchange,8,64,23.8,21.859,0.92,0,64,PASS
+GEMM_Interchange,16,256,118.83,116.948,0.98,0,256,PASS
+GEMM_TransposeBug,2,4,33.337,27.63,0.83,0,1,FAIL_SEMANTIC
+GEMM_TransposeBug,4,16,46.993,46.9,1.0,0,1,FAIL_SEMANTIC
+GEMM_TransposeBug,8,64,144.128,137.04,0.95,0,1,FAIL_SEMANTIC
+GEMM_TransposeBug,16,256,379.479,386.055,1.02,0,1,FAIL_SEMANTIC
