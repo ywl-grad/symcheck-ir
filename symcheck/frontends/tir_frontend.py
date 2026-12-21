@@ -10,6 +10,7 @@ from symcheck.core.ir import (
     BinOp,
     BufferDecl,
     ConstOp,
+    DeallocOp,
     ForOp,
     IdxBinOp,
     IdxConst,
@@ -76,16 +77,30 @@ class _TirLowering:
             t = self.temp()
             out.append(LoadOp(t, buf, r, c, orig))
             return t
+        if isinstance(expr, ast.Call):
+            if isinstance(expr.func, ast.Attribute) and expr.func.attr in ("min", "max", "lshr") and len(expr.args) == 2:
+                lhs = self.lower_expr(expr.args[0], out)
+                rhs = self.lower_expr(expr.args[1], out)
+                op_map = {"min": "bv_smin", "max": "bv_smax", "lshr": "bv_lshr"}
+                t = self.temp()
+                out.append(BinOp(t, op_map[expr.func.attr], lhs, rhs, orig))
+                return t
+            raise UnsupportedConstructError(f"不支持的表达式调用: {ast.dump(expr)}", orig)
         if isinstance(expr, ast.BinOp):
             lhs = self.lower_expr(expr.left, out)
             rhs = self.lower_expr(expr.right, out)
-            if isinstance(expr.op, ast.Add):
-                op = "bv_add"
-            elif isinstance(expr.op, ast.Sub):
-                op = "bv_sub"
-            elif isinstance(expr.op, ast.Mult):
-                op = "bv_mul"
-            else:
+            op_table = {
+                ast.Add: "bv_add",
+                ast.Sub: "bv_sub",
+                ast.Mult: "bv_mul",
+                ast.BitAnd: "bv_and",
+                ast.BitOr: "bv_or",
+                ast.BitXor: "bv_xor",
+                ast.LShift: "bv_shl",
+                ast.RShift: "bv_ashr",
+            }
+            op = op_table.get(type(expr.op))
+            if op is None:
                 raise UnsupportedConstructError(f"不支持的算术运算符: {type(expr.op).__name__}", orig)
             t = self.temp()
             out.append(BinOp(t, op, lhs, rhs, orig))
@@ -100,7 +115,6 @@ class _TirLowering:
                 if len(s.targets) != 1:
                     raise UnsupportedConstructError("不支持多重赋值", orig)
                 target = s.targets[0]
-                # 局部缓冲区分配：tmp = T.alloc_buffer((M, N), "int32")
                 if isinstance(target, ast.Name) and isinstance(s.value, ast.Call):
                     if isinstance(s.value.func, ast.Attribute) and s.value.func.attr == "alloc_buffer":
                         shape, bits = self._parse_buffer_spec(s.value, orig)
@@ -134,6 +148,11 @@ class _TirLowering:
                 if isinstance(func, ast.Attribute) and func.attr in ("accel_config", "accel_compute", "accel_release"):
                     action = func.attr.replace("accel_", "")
                     out.append(ProtocolOp(action, orig))
+                elif isinstance(func, ast.Attribute) and func.attr == "dealloc_buffer" and len(s.value.args) == 1:
+                    arg = s.value.args[0]
+                    if not isinstance(arg, ast.Name):
+                        raise UnsupportedConstructError("dealloc_buffer 参数必须为缓冲区标识符", orig)
+                    out.append(DeallocOp(arg.id, orig))
                 else:
                     raise UnsupportedConstructError(f"不支持的调用语句: {ast.dump(s.value)}", orig)
             elif isinstance(s, ast.While):

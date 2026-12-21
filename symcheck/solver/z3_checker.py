@@ -1,10 +1,10 @@
-"""按需位精确 SMT 等价性校验器（结构快速路径 + Z3 QF_BV + 最小反例定位）。"""
+"""按需位精确 SMT 等价性校验器（结构快速路径 + Z3 QF_BV + 最小反例与 DAG 中间求值链定位）。"""
 
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 import time
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 import z3
 
@@ -26,6 +26,7 @@ class CheckReport:
     total_cells: int = 0
     fast_path_hits: int = 0
     z3_calls: int = 0
+    dag_nodes_c00: int = 0
     parse_ms: float = 0.0
     exec_ms: float = 0.0
     solve_ms: float = 0.0
@@ -40,6 +41,7 @@ class CheckReport:
             "total_cells": self.total_cells,
             "fast_path_hits": self.fast_path_hits,
             "z3_calls": self.z3_calls,
+            "dag_nodes_c00": self.dag_nodes_c00,
             "parse_ms": round(self.parse_ms, 3),
             "exec_ms": round(self.exec_ms, 3),
             "solve_ms": round(self.solve_ms, 3),
@@ -68,6 +70,22 @@ def _translate_graph(graph: ExprGraph, sym_vars: Dict[str, z3.BitVecRef]) -> Dic
                 vals[node.id] = lhs - rhs
             elif node.op == "bv_mul":
                 vals[node.id] = lhs * rhs
+            elif node.op == "bv_and":
+                vals[node.id] = lhs & rhs
+            elif node.op == "bv_or":
+                vals[node.id] = lhs | rhs
+            elif node.op == "bv_xor":
+                vals[node.id] = lhs ^ rhs
+            elif node.op == "bv_shl":
+                vals[node.id] = lhs << rhs
+            elif node.op == "bv_ashr":
+                vals[node.id] = lhs >> rhs
+            elif node.op == "bv_lshr":
+                vals[node.id] = z3.LShR(lhs, rhs)
+            elif node.op == "bv_smin":
+                vals[node.id] = z3.If(lhs <= rhs, lhs, rhs)
+            elif node.op == "bv_smax":
+                vals[node.id] = z3.If(lhs >= rhs, lhs, rhs)
             else:
                 raise ValueError(f"未知位向量节点操作: {node.op}")
     return vals
@@ -80,15 +98,18 @@ def _find_minimal_model(
     fallback_model: z3.ModelRef,
     timeout_ms: int = 800,
 ) -> z3.ModelRef:
-    """优先寻找小非负整数反例（0..4），使反例直观易读。"""
-    # 先尝试在 [0, 3] 小范围内直接求解，速度快且结果极简
-    small_solver = z3.SolverFor("QF_BV")
-    small_solver.set(timeout=timeout_ms)
-    small_solver.add(s_expr != t_expr)
-    for var in sym_vars.values():
-        small_solver.add(z3.UGE(var, 0), z3.ULE(var, 3))
-    if small_solver.check() == z3.sat:
-        return small_solver.model()
+    """优先寻找小非负整数反例（0..3），再退回有符号小整数（-3..3），使反例直观易读。"""
+    for signed_range in (False, True):
+        small_solver = z3.SolverFor("QF_BV")
+        small_solver.set(timeout=timeout_ms)
+        small_solver.add(s_expr != t_expr)
+        for var in sym_vars.values():
+            if signed_range:
+                small_solver.add(var >= z3.BitVecVal(-3, var.size()), var <= z3.BitVecVal(3, var.size()))
+            else:
+                small_solver.add(z3.UGE(var, 0), z3.ULE(var, 3))
+        if small_solver.check() == z3.sat:
+            return small_solver.model()
     return fallback_model
 
 
@@ -116,7 +137,6 @@ def check_equivalence(
         )
     t1 = time.perf_counter()
 
-    # 校验参数签名一致性
     if len(src_prog.arg_buffers) != len(tgt_prog.arg_buffers):
         dt = (time.perf_counter() - t0) * 1000
         return CheckReport(
@@ -163,6 +183,7 @@ def check_equivalence(
 
     # 3. 两级按需等价性校验（Fast-Path 结构比对 -> Z3 QF_BV 求解）
     cells = sorted(src_res.outputs.keys())
+    dag_nodes_c00 = tgt_res.graph.count_subgraph_nodes(tgt_res.outputs[cells[0]]) if cells else 0
     fast_hits = 0
     z3_calls = 0
 
@@ -178,7 +199,6 @@ def check_equivalence(
             fast_hits += 1
             continue
 
-        # 惰性翻译整个 DAG 到 Z3（仅在真正需要调用 Z3 时构建一次）
         if src_z3_cache is None:
             src_z3_cache = _translate_graph(src_res.graph, sym_vars)
             tgt_z3_cache = _translate_graph(tgt_res.graph, sym_vars)
@@ -196,15 +216,18 @@ def check_equivalence(
             model = _find_minimal_model(s_bv, t_bv, sym_vars, solver.model())
             exp_val = model.eval(s_bv, model_completion=True).as_signed_long()
             act_val = model.eval(t_bv, model_completion=True).as_signed_long()
-            # 仅提取非零输入，反例摘要更清晰
-            nonzero_inputs = {}
+            all_inputs: Dict[str, int] = {}
+            nonzero_inputs: Dict[str, int] = {}
             for k, v in sorted(sym_vars.items()):
                 iv = model.eval(v, model_completion=True).as_signed_long()
+                all_inputs[k] = iv
                 if iv != 0:
                     nonzero_inputs[k] = iv
             src_orig = src_res.output_origins.get(cell)
             tgt_orig = tgt_res.output_origins.get(cell)
             tgt_loc = str(tgt_orig) if tgt_orig else f"{tgt_prog.source_file} (未写回)"
+            src_dag_trace = src_res.graph.eval_counterexample_trace(s_node, all_inputs)
+            tgt_dag_trace = tgt_res.graph.eval_counterexample_trace(t_node, all_inputs)
             t3 = time.perf_counter()
             return CheckReport(
                 status="FAIL_SEMANTIC",
@@ -212,6 +235,7 @@ def check_equivalence(
                 total_cells=len(cells),
                 fast_path_hits=fast_hits,
                 z3_calls=z3_calls,
+                dag_nodes_c00=dag_nodes_c00,
                 parse_ms=(t1 - t0) * 1000,
                 exec_ms=(t2 - t1) * 1000,
                 solve_ms=(t3 - t2) * 1000,
@@ -226,16 +250,20 @@ def check_equivalence(
                     "src_expr": src_res.graph.format_expr(s_node),
                     "tgt_expr": tgt_res.graph.format_expr(t_node),
                     "nonzero_inputs": nonzero_inputs,
+                    "src_dag_trace": src_dag_trace,
+                    "tgt_dag_trace": tgt_dag_trace,
                 },
             )
         elif res == z3.unknown:
+            reason = solver.reason_unknown()
             t3 = time.perf_counter()
             return CheckReport(
                 status="UNKNOWN",
-                detail=f"元素 C[{cell[0]},{cell[1]}] 求解超时或无法判定: {solver.reason_unknown()}",
+                detail=f"元素 C[{cell[0]},{cell[1]}] 求解超时或无法判定: {reason}",
                 total_cells=len(cells),
                 fast_path_hits=fast_hits,
                 z3_calls=z3_calls,
+                dag_nodes_c00=dag_nodes_c00,
                 parse_ms=(t1 - t0) * 1000,
                 exec_ms=(t2 - t1) * 1000,
                 solve_ms=(t3 - t2) * 1000,
@@ -249,6 +277,7 @@ def check_equivalence(
         total_cells=len(cells),
         fast_path_hits=fast_hits,
         z3_calls=z3_calls,
+        dag_nodes_c00=dag_nodes_c00,
         parse_ms=(t1 - t0) * 1000,
         exec_ms=(t2 - t1) * 1000,
         solve_ms=(t3 - t2) * 1000,

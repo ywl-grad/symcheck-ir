@@ -1,7 +1,7 @@
-"""符号计算图（ExprGraph）：维护位向量 DAG、结构哈希与源码行号溯源。"""
+"""符号计算图（ExprGraph）：维护位向量 DAG、结构哈希、源码行号溯源与反例 DAG 求值链。"""
 
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from .errors import Origin
@@ -10,13 +10,21 @@ from .errors import Origin
 @dataclass(frozen=True)
 class ExprNode:
     id: int
-    op: str  # "sym", "const", "bv_add", "bv_sub", "bv_mul"
+    op: str  # "sym", "const", "bv_add", "bv_sub", "bv_mul", "bv_and", "bv_or", "bv_xor", "bv_shl", "bv_ashr", "bv_lshr", "bv_smin", "bv_smax"
     bits: int
     value: Optional[object] = None  # sym name (str) or const int
     operands: Tuple[int, ...] = ()
     origin: Optional[Origin] = None
     # 结构签名：仅依赖输入槽位坐标与运算结构，不依赖临时变量或节点编号
     signature: Tuple = ()
+
+
+def _to_signed(val: int, bits: int) -> int:
+    mask = (1 << bits) - 1
+    v = val & mask
+    if v >= (1 << (bits - 1)):
+        v -= 1 << bits
+    return v
 
 
 class ExprGraph:
@@ -64,39 +72,122 @@ class ExprGraph:
         if lhs.bits != rhs.bits:
             raise ValueError(f"位宽不匹配: {lhs.bits} vs {rhs.bits}")
         bits = lhs.bits
-        # 仅保留语法结构签名（不做代数化简，保证结构快速路径精确可对比）
         sig = (op, bits, lhs.signature, rhs.signature)
         return self._intern(op, bits, sig, operands=(lhs.id, rhs.id), origin=origin)
 
-    def collect_origins(self, node: ExprNode) -> List[str]:
-        seen = set()
-        ordered: List[str] = []
+    def count_subgraph_nodes(self, root: ExprNode) -> int:
+        visited = set()
+        stack = [root.id]
+        while stack:
+            nid = stack.pop()
+            if nid in visited:
+                continue
+            visited.add(nid)
+            for child in self.nodes[nid].operands:
+                if child not in visited:
+                    stack.append(child)
+        return len(visited)
+
+    def eval_counterexample_trace(
+        self,
+        root: ExprNode,
+        slot_values: Dict[str, int],
+        max_steps: int = 16,
+    ) -> List[Dict]:
+        """在反例输入赋值下自底向上求值，生成带行号的 DAG 中间计算链溯源。"""
+        order: List[int] = []
+        visited = set()
 
         def dfs(nid: int) -> None:
-            n = self.nodes[nid]
-            for child in n.operands:
+            if nid in visited:
+                return
+            visited.add(nid)
+            for child in self.nodes[nid].operands:
                 dfs(child)
-            if n.origin is not None:
-                s = str(n.origin)
-                if s not in seen:
-                    seen.add(s)
-                    ordered.append(s)
+            order.append(nid)
 
-        dfs(node.id)
-        return ordered
+        dfs(root.id)
+        vals: Dict[int, int] = {}
+        trace: List[Dict] = []
+
+        for nid in order:
+            n = self.nodes[nid]
+            mask = (1 << n.bits) - 1
+            if n.op == "sym":
+                raw = slot_values.get(str(n.value), 0) & mask
+                vals[nid] = raw
+            elif n.op == "const":
+                vals[nid] = int(n.value) & mask
+            else:
+                lv = vals[n.operands[0]]
+                rv = vals[n.operands[1]]
+                sl = _to_signed(lv, n.bits)
+                sr = _to_signed(rv, n.bits)
+                if n.op == "bv_add":
+                    res = (lv + rv) & mask
+                elif n.op == "bv_sub":
+                    res = (lv - rv) & mask
+                elif n.op == "bv_mul":
+                    res = (lv * rv) & mask
+                elif n.op == "bv_and":
+                    res = lv & rv
+                elif n.op == "bv_or":
+                    res = lv | rv
+                elif n.op == "bv_xor":
+                    res = lv ^ rv
+                elif n.op == "bv_shl":
+                    shift = rv & (n.bits - 1) if rv < n.bits else n.bits
+                    res = (lv << shift) & mask if shift < n.bits else 0
+                elif n.op == "bv_ashr":
+                    shift = rv if rv < n.bits else n.bits - 1
+                    res = (sl >> shift) & mask
+                elif n.op == "bv_lshr":
+                    res = (lv >> rv) & mask if rv < n.bits else 0
+                elif n.op == "bv_smin":
+                    res = (sl if sl <= sr else sr) & mask
+                elif n.op == "bv_smax":
+                    res = (sl if sl >= sr else sr) & mask
+                else:
+                    raise ValueError(f"未知操作: {n.op}")
+                vals[nid] = res
+                trace.append(
+                    {
+                        "node_id": nid,
+                        "op": n.op,
+                        "lhs": _to_signed(lv, n.bits),
+                        "rhs": _to_signed(rv, n.bits),
+                        "value": _to_signed(res, n.bits),
+                        "origin": str(n.origin) if n.origin else None,
+                    }
+                )
+        if len(trace) > max_steps:
+            return trace[-max_steps:]
+        return trace
 
     def format_expr(self, node: ExprNode, max_depth: int = 6) -> str:
         if node.op == "sym":
             return str(node.value)
         if node.op == "const":
-            # 有符号 32 位展示更友好
-            v = int(node.value)
-            if v >= (1 << (node.bits - 1)):
-                v -= 1 << node.bits
-            return str(v)
+            return str(_to_signed(int(node.value), node.bits))
         if max_depth <= 0:
             return f"#{node.id}"
-        sym_map = {"bv_add": "+", "bv_sub": "-", "bv_mul": "*"}
+        sym_map = {
+            "bv_add": "+",
+            "bv_sub": "-",
+            "bv_mul": "*",
+            "bv_and": "&",
+            "bv_or": "|",
+            "bv_xor": "^",
+            "bv_shl": "<<",
+            "bv_ashr": ">>a",
+            "bv_lshr": ">>u",
+        }
         l = self.format_expr(self.nodes[node.operands[0]], max_depth - 1)
         r = self.format_expr(self.nodes[node.operands[1]], max_depth - 1)
-        return f"({l} {sym_map[node.op]} {r})"
+        if node.op in sym_map:
+            return f"({l} {sym_map[node.op]} {r})"
+        if node.op == "bv_smin":
+            return f"min({l}, {r})"
+        if node.op == "bv_smax":
+            return f"max({l}, {r})"
+        return f"{node.op}({l}, {r})"

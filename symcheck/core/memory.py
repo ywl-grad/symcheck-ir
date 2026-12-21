@@ -1,4 +1,4 @@
-"""符号内存模型（SymbolicMemory）：追踪每格符号表达式、越界访问、未初始化读取与写回行号。"""
+"""符号内存模型（SymbolicMemory）：追踪每格符号表达式、越界访问、未初始化读取、释放后使用（UAF）与写回行号。"""
 
 from __future__ import annotations
 from dataclasses import dataclass, field
@@ -15,6 +15,8 @@ class BufferState:
     arg_index: Optional[int]  # 局部 buffer 为 None
     cells: Dict[Tuple[int, int], Optional[ExprNode]] = field(default_factory=dict)
     write_origins: Dict[Tuple[int, int], Origin] = field(default_factory=dict)
+    freed: bool = False
+    freed_origin: Optional[Origin] = None
 
 
 class SymbolicMemory:
@@ -28,17 +30,37 @@ class SymbolicMemory:
         for r in range(rows):
             for c in range(cols):
                 if decl.is_local:
-                    # 局部缓冲区初始为未初始化（None）
                     cells[(r, c)] = None
                 else:
                     slot = f"arg{arg_index}[{r},{c}]"
                     cells[(r, c)] = self.graph.sym(slot, decl.bits)
         self.buffers[decl.name] = BufferState(decl=decl, arg_index=arg_index, cells=cells)
 
-    def _check_bounds(self, buf_name: str, row: int, col: int, origin: Origin) -> BufferState:
+    def dealloc(self, buf_name: str, origin: Origin) -> None:
+        if buf_name not in self.buffers:
+            raise MemoryViolationError("UNKNOWN_BUFFER", f"释放未声明的缓冲区 {buf_name}", origin)
+        bstate = self.buffers[buf_name]
+        if not bstate.decl.is_local:
+            raise MemoryViolationError("INVALID_DEALLOC", f"禁止释放函数参数缓冲区 {buf_name}", origin)
+        if bstate.freed:
+            raise MemoryViolationError(
+                "DOUBLE_FREE",
+                f"重复释放局部缓冲区 {buf_name}（已于 {bstate.freed_origin} 释放）",
+                origin,
+            )
+        bstate.freed = True
+        bstate.freed_origin = origin
+
+    def _check_access(self, buf_name: str, row: int, col: int, origin: Origin) -> BufferState:
         if buf_name not in self.buffers:
             raise MemoryViolationError("UNKNOWN_BUFFER", f"未声明的缓冲区 {buf_name}", origin)
         bstate = self.buffers[buf_name]
+        if bstate.freed:
+            raise MemoryViolationError(
+                "USE_AFTER_FREE",
+                f"释放后访问局部缓冲区 {buf_name}[{row}, {col}]（已于 {bstate.freed_origin} 释放）",
+                origin,
+            )
         rows, cols = bstate.decl.shape
         if not (0 <= row < rows and 0 <= col < cols):
             raise MemoryViolationError(
@@ -49,7 +71,7 @@ class SymbolicMemory:
         return bstate
 
     def load(self, buf_name: str, row: int, col: int, origin: Origin) -> ExprNode:
-        bstate = self._check_bounds(buf_name, row, col, origin)
+        bstate = self._check_access(buf_name, row, col, origin)
         node = bstate.cells[(row, col)]
         if node is None:
             raise MemoryViolationError(
@@ -60,7 +82,7 @@ class SymbolicMemory:
         return node
 
     def store(self, buf_name: str, row: int, col: int, value: ExprNode, origin: Origin) -> None:
-        bstate = self._check_bounds(buf_name, row, col, origin)
+        bstate = self._check_access(buf_name, row, col, origin)
         if value.bits != bstate.decl.bits:
             raise MemoryViolationError(
                 "BITWIDTH_MISMATCH",

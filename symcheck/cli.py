@@ -1,4 +1,4 @@
-"""SymCheck-IR 命令行入口：支持单用例验证与结构化 JSON 诊断输出。"""
+"""SymCheck-IR 命令行入口：支持单用例验证、反例 DAG 计算链打印与结构化 JSON 诊断输出。"""
 
 from __future__ import annotations
 import argparse
@@ -15,7 +15,7 @@ def main() -> int:
     parser.add_argument("--target", type=Path, required=True, help="目标程序路径（.mlir 或 .tir）")
     parser.add_argument("--no-fast-path", action="store_true", help="关闭结构快速路径，全部调用 Z3")
     parser.add_argument("--timeout", type=int, default=5000, help="Z3 单格求解超时（毫秒）")
-    parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结构化诊断报告")
+    parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结构化诊断报告（适配 Agent 消费）")
     args = parser.parse_args()
 
     report = check_equivalence(
@@ -32,14 +32,21 @@ def main() -> int:
         if report.location:
             print(f"  定位: {report.location}")
         print(
-            f"  统计: cells={report.total_cells}, fast_path={report.fast_path_hits}, "
-            f"z3_calls={report.z3_calls}, time={report.total_ms:.2f} ms"
+            f"  统计: cells={report.total_cells}, dag_c00={report.dag_nodes_c00}, "
+            f"fast_path={report.fast_path_hits}, z3_calls={report.z3_calls}, time={report.total_ms:.2f} ms"
         )
         if report.counterexample:
             ce = report.counterexample
             print(f"  反例输入(非零项): {ce['nonzero_inputs']}")
             print(f"  源表达式: {ce['src_expr']}")
             print(f"  目标表达式: {ce['tgt_expr']}")
+            if ce.get("tgt_dag_trace"):
+                print("  目标端反例 DAG 中间求值链（末 4 步）:")
+                for step in ce["tgt_dag_trace"][-4:]:
+                    print(
+                        f"    #{step['node_id']} {step['op']}({step['lhs']}, {step['rhs']}) "
+                        f"= {step['value']}  @ {step['origin']}"
+                    )
 
     return 0 if report.status == "PASS" else 1
 

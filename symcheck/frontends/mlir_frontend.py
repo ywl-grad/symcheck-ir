@@ -1,7 +1,6 @@
 """MLIR 前端：使用 xDSL 解析标准 MLIR（func/scf/memref/arith）及协议原语，并提取源码行号。"""
 
 from __future__ import annotations
-import re
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -15,6 +14,7 @@ from symcheck.core.ir import (
     BinOp,
     BufferDecl,
     ConstOp,
+    DeallocOp,
     ForOp,
     IdxBinOp,
     IdxConst,
@@ -38,10 +38,6 @@ def _build_context() -> Context:
     return ctx
 
 
-def _index_line_numbers(text: str) -> List[str]:
-    return text.splitlines()
-
-
 class _LineTracker:
     """按顺序将 MLIR 操作匹配回原始文本行号，用于精确错误定位。"""
 
@@ -55,11 +51,25 @@ class _LineTracker:
             if token in self.lines[idx]:
                 self.cursor = idx + 1
                 return Origin(self.filename, idx + 1)
-        # 回退全文搜索
         for idx, line in enumerate(self.lines):
             if token in line:
                 return Origin(self.filename, idx + 1)
         return Origin(self.filename, max(1, self.cursor))
+
+
+_ARITH_BV_MAP = {
+    "arith.addi": "bv_add",
+    "arith.subi": "bv_sub",
+    "arith.muli": "bv_mul",
+    "arith.andi": "bv_and",
+    "arith.ori": "bv_or",
+    "arith.xori": "bv_xor",
+    "arith.shli": "bv_shl",
+    "arith.shrsi": "bv_ashr",
+    "arith.shrui": "bv_lshr",
+    "arith.minsi": "bv_smin",
+    "arith.maxsi": "bv_smax",
+}
 
 
 class _MlirLowering:
@@ -101,7 +111,7 @@ class _MlirLowering:
                 name = op_name_attr.data if op_name_attr is not None and hasattr(op_name_attr, "data") else op.name
             else:
                 name = op.name
-            if name == "func.return" or name == "scf.yield":
+            if name in ("func.return", "scf.yield"):
                 continue
             if name == "arith.constant":
                 orig = self.tracker.locate("arith.constant")
@@ -122,18 +132,17 @@ class _MlirLowering:
                     out.append(ConstOp(t, val, 32, orig))
                 else:
                     raise UnsupportedConstructError(f"不支持的常量类型: {res.type}", orig)
-            elif name in ("arith.addi", "arith.subi", "arith.muli"):
+            elif name in _ARITH_BV_MAP:
                 orig = self.tracker.locate(name)
                 res = op.results[0]
                 lhs_op, rhs_op = op.operands[0], op.operands[1]
-                if isinstance(res.type, IndexType):
+                if isinstance(res.type, IndexType) and name in ("arith.addi", "arith.subi", "arith.muli"):
                     op_kind = {"arith.addi": "add", "arith.subi": "sub", "arith.muli": "mul"}[name]
                     idx_map[res] = IdxBinOp(op_kind, idx_map[lhs_op], idx_map[rhs_op])
                 elif isinstance(res.type, IntegerType) and res.type.width.data == 32:
-                    bv_op = {"arith.addi": "bv_add", "arith.subi": "bv_sub", "arith.muli": "bv_mul"}[name]
                     t = self.temp()
                     val_map[res] = t
-                    out.append(BinOp(t, bv_op, val_map[lhs_op], val_map[rhs_op], orig))
+                    out.append(BinOp(t, _ARITH_BV_MAP[name], val_map[lhs_op], val_map[rhs_op], orig))
                 else:
                     raise UnsupportedConstructError(f"不支持的算术类型: {res.type}", orig)
             elif name == "memref.alloc":
@@ -143,6 +152,10 @@ class _MlirLowering:
                 bname = f"local_{len(self.buffers)}"
                 self.buffers.append(BufferDecl(bname, shape, bits, is_local=True))
                 self.buf_names[res] = bname
+            elif name == "memref.dealloc":
+                orig = self.tracker.locate("memref.dealloc")
+                mem = op.operands[0]
+                out.append(DeallocOp(self.buf_names[mem], orig))
             elif name == "memref.load":
                 orig = self.tracker.locate("memref.load")
                 mem = op.operands[0]
@@ -185,7 +198,7 @@ class _MlirLowering:
 
 def parse_mlir(path: Path) -> Program:
     text = path.read_text(encoding="utf-8")
-    lines = _index_line_numbers(text)
+    lines = text.splitlines()
     ctx = _build_context()
     try:
         module = Parser(ctx, text, name=path.name).parse_module()

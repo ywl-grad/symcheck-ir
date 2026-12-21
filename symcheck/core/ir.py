@@ -55,7 +55,7 @@ def eval_index(expr: IndexExpr, env: dict[str, int]) -> int:
     raise ValueError(f"未知索引表达式: {expr}")
 
 
-# 数据操作语句
+# 数据操作与生命周期语句
 @dataclass(frozen=True)
 class ConstOp:
     result: str
@@ -83,9 +83,16 @@ class StoreOp:
 
 
 @dataclass(frozen=True)
+class DeallocOp:
+    buffer: str
+    origin: Origin
+
+
+@dataclass(frozen=True)
 class BinOp:
     result: str
-    op: str  # "bv_add", "bv_sub", "bv_mul"
+    # 支持算术、位运算、移位与有符号极值
+    op: str  # "bv_add","bv_sub","bv_mul","bv_and","bv_or","bv_xor","bv_shl","bv_ashr","bv_lshr","bv_smin","bv_smax"
     lhs: str
     rhs: str
     origin: Origin
@@ -107,7 +114,7 @@ class ForOp:
     origin: Origin
 
 
-Stmt = Union[ConstOp, LoadOp, StoreOp, BinOp, ProtocolOp, ForOp]
+Stmt = Union[ConstOp, LoadOp, StoreOp, DeallocOp, BinOp, ProtocolOp, ForOp]
 
 
 @dataclass

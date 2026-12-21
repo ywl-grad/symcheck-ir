@@ -9,6 +9,7 @@ from .expr_graph import ExprGraph, ExprNode
 from .ir import (
     BinOp,
     ConstOp,
+    DeallocOp,
     ForOp,
     LoadOp,
     Program,
@@ -61,6 +62,8 @@ def execute(program: Program) -> ExecutionResult:
                 r = eval_index(stmt.row, idx_env)
                 c = eval_index(stmt.col, idx_env)
                 memory.store(stmt.buffer, r, c, val_env[stmt.value], stmt.origin)
+            elif isinstance(stmt, DeallocOp):
+                memory.dealloc(stmt.buffer, stmt.origin)
             elif isinstance(stmt, BinOp):
                 node = graph.binary(stmt.op, val_env[stmt.lhs], val_env[stmt.rhs], stmt.origin)
                 val_env[stmt.result] = node
