@@ -48,131 +48,179 @@
     "target": "benchmarks/g1_valid/06_gemm_tiled/target.mlir"
   },
   {
-    "id": "07_bug_add_to_sub",
+    "id": "07_ew_bitwise_shift",
+    "group": "g1_valid",
+    "description": "逐元素位运算与移位组合及交换等价",
+    "expected": "PASS",
+    "source": "benchmarks/g1_valid/07_ew_bitwise_shift/source.tir",
+    "target": "benchmarks/g1_valid/07_ew_bitwise_shift/target.mlir"
+  },
+  {
+    "id": "08_ew_minmax",
+    "group": "g1_valid",
+    "description": "有符号极值算子 minsi/maxsi 交换等价",
+    "expected": "PASS",
+    "source": "benchmarks/g1_valid/08_ew_minmax/source.tir",
+    "target": "benchmarks/g1_valid/08_ew_minmax/target.mlir"
+  },
+  {
+    "id": "09_gemm_non_aligned_6x5",
+    "group": "g1_valid",
+    "description": "非对齐矩形 GEMM 6x5x7 循环重排等价",
+    "expected": "PASS",
+    "source": "benchmarks/g1_valid/09_gemm_non_aligned_6x5/source.tir",
+    "target": "benchmarks/g1_valid/09_gemm_non_aligned_6x5/target.mlir"
+  },
+  {
+    "id": "10_bug_add_to_sub",
     "group": "g2_semantic_bugs",
     "description": "算子误替换 (+ 误降级为 -)",
     "expected": "FAIL_SEMANTIC",
-    "source": "benchmarks/g2_semantic_bugs/07_bug_add_to_sub/source.tir",
-    "target": "benchmarks/g2_semantic_bugs/07_bug_add_to_sub/target.mlir"
+    "source": "benchmarks/g2_semantic_bugs/10_bug_add_to_sub/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/10_bug_add_to_sub/target.mlir"
   },
   {
-    "id": "08_bug_gemm_transpose_b",
+    "id": "11_bug_gemm_transpose_b",
     "group": "g2_semantic_bugs",
     "description": "GEMM B 矩阵转置错位 (B[k,j] -> B[j,k])",
     "expected": "FAIL_SEMANTIC",
-    "source": "benchmarks/g2_semantic_bugs/08_bug_gemm_transpose_b/source.tir",
-    "target": "benchmarks/g2_semantic_bugs/08_bug_gemm_transpose_b/target.mlir"
+    "source": "benchmarks/g2_semantic_bugs/11_bug_gemm_transpose_b/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/11_bug_gemm_transpose_b/target.mlir"
   },
   {
-    "id": "09_bug_gemm_missing_init",
+    "id": "12_bug_gemm_missing_init",
     "group": "g2_semantic_bugs",
     "description": "GEMM 累加初始化漏清零",
     "expected": "FAIL_SEMANTIC",
-    "source": "benchmarks/g2_semantic_bugs/09_bug_gemm_missing_init/source.tir",
-    "target": "benchmarks/g2_semantic_bugs/09_bug_gemm_missing_init/target.mlir"
+    "source": "benchmarks/g2_semantic_bugs/12_bug_gemm_missing_init/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/12_bug_gemm_missing_init/target.mlir"
   },
   {
-    "id": "10_bug_loop_off_by_one",
+    "id": "13_bug_loop_off_by_one",
     "group": "g2_semantic_bugs",
     "description": "循环边界 off-by-one (少算最后一列)",
     "expected": "FAIL_SEMANTIC",
-    "source": "benchmarks/g2_semantic_bugs/10_bug_loop_off_by_one/source.tir",
-    "target": "benchmarks/g2_semantic_bugs/10_bug_loop_off_by_one/target.mlir"
+    "source": "benchmarks/g2_semantic_bugs/13_bug_loop_off_by_one/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/13_bug_loop_off_by_one/target.mlir"
   },
   {
-    "id": "11_bug_output_transposed",
+    "id": "14_bug_output_transposed",
     "group": "g2_semantic_bugs",
     "description": "输出索引写反 (C[i,j] -> C[j,i])",
     "expected": "FAIL_SEMANTIC",
-    "source": "benchmarks/g2_semantic_bugs/11_bug_output_transposed/source.tir",
-    "target": "benchmarks/g2_semantic_bugs/11_bug_output_transposed/target.mlir"
+    "source": "benchmarks/g2_semantic_bugs/14_bug_output_transposed/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/14_bug_output_transposed/target.mlir"
   },
   {
-    "id": "12_bug_wrong_scale_const",
+    "id": "15_bug_wrong_scale_const",
     "group": "g2_semantic_bugs",
     "description": "常量折叠系数错误 (2*A+B 误为 3*A+B)",
     "expected": "FAIL_SEMANTIC",
-    "source": "benchmarks/g2_semantic_bugs/12_bug_wrong_scale_const/source.tir",
-    "target": "benchmarks/g2_semantic_bugs/12_bug_wrong_scale_const/target.mlir"
+    "source": "benchmarks/g2_semantic_bugs/15_bug_wrong_scale_const/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/15_bug_wrong_scale_const/target.mlir"
   },
   {
-    "id": "13_bug_gemm_k_truncated",
+    "id": "16_bug_gemm_k_truncated",
     "group": "g2_semantic_bugs",
     "description": "GEMM 归约维度 K 截断 (少累加最后一项)",
     "expected": "FAIL_SEMANTIC",
-    "source": "benchmarks/g2_semantic_bugs/13_bug_gemm_k_truncated/source.tir",
-    "target": "benchmarks/g2_semantic_bugs/13_bug_gemm_k_truncated/target.mlir"
+    "source": "benchmarks/g2_semantic_bugs/16_bug_gemm_k_truncated/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/16_bug_gemm_k_truncated/target.mlir"
   },
   {
-    "id": "14_bug_distributive_error",
+    "id": "17_bug_distributive_error",
     "group": "g2_semantic_bugs",
     "description": "代数重写错误 ((A+B)*2 误降级为 A*2+B)",
     "expected": "FAIL_SEMANTIC",
-    "source": "benchmarks/g2_semantic_bugs/14_bug_distributive_error/source.tir",
-    "target": "benchmarks/g2_semantic_bugs/14_bug_distributive_error/target.mlir"
+    "source": "benchmarks/g2_semantic_bugs/17_bug_distributive_error/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/17_bug_distributive_error/target.mlir"
   },
   {
-    "id": "15_mem_oob_read",
+    "id": "18_bug_sub_operand_order",
+    "group": "g2_semantic_bugs",
+    "description": "减法操作数反序 (A-B 误降级为 B-A)",
+    "expected": "FAIL_SEMANTIC",
+    "source": "benchmarks/g2_semantic_bugs/18_bug_sub_operand_order/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/18_bug_sub_operand_order/target.mlir"
+  },
+  {
+    "id": "19_mem_oob_read",
     "group": "g3_mem_protocol",
     "description": "数组越界读取 (A[i, j+1] 超出列边界)",
     "expected": "FAIL_MEMORY",
-    "source": "benchmarks/g3_mem_protocol/15_mem_oob_read/source.tir",
-    "target": "benchmarks/g3_mem_protocol/15_mem_oob_read/target.mlir"
+    "source": "benchmarks/g3_mem_protocol/19_mem_oob_read/source.tir",
+    "target": "benchmarks/g3_mem_protocol/19_mem_oob_read/target.mlir"
   },
   {
-    "id": "16_mem_uninit_read",
+    "id": "20_mem_uninit_read",
     "group": "g3_mem_protocol",
     "description": "未初始化局部缓冲区读取 (memref.alloc)",
     "expected": "FAIL_MEMORY",
-    "source": "benchmarks/g3_mem_protocol/16_mem_uninit_read/source.tir",
-    "target": "benchmarks/g3_mem_protocol/16_mem_uninit_read/target.mlir"
+    "source": "benchmarks/g3_mem_protocol/20_mem_uninit_read/source.tir",
+    "target": "benchmarks/g3_mem_protocol/20_mem_uninit_read/target.mlir"
   },
   {
-    "id": "17_proto_missing_release",
+    "id": "21_mem_uaf_read",
+    "group": "g3_mem_protocol",
+    "description": "局部缓冲区释放后读取 (USE_AFTER_FREE)",
+    "expected": "FAIL_MEMORY",
+    "source": "benchmarks/g3_mem_protocol/21_mem_uaf_read/source.tir",
+    "target": "benchmarks/g3_mem_protocol/21_mem_uaf_read/target.mlir"
+  },
+  {
+    "id": "22_proto_missing_release",
     "group": "g3_mem_protocol",
     "description": "硬件协议违规：缺少 accel.release 导致资源泄漏",
     "expected": "FAIL_PROTOCOL",
-    "source": "benchmarks/g3_mem_protocol/17_proto_missing_release/source.tir",
-    "target": "benchmarks/g3_mem_protocol/17_proto_missing_release/target.mlir"
+    "source": "benchmarks/g3_mem_protocol/22_proto_missing_release/source.tir",
+    "target": "benchmarks/g3_mem_protocol/22_proto_missing_release/target.mlir"
   },
   {
-    "id": "18_proto_compute_no_config",
+    "id": "23_proto_compute_no_config",
     "group": "g3_mem_protocol",
     "description": "硬件协议违规：未 config 即执行 accel.compute",
     "expected": "FAIL_PROTOCOL",
-    "source": "benchmarks/g3_mem_protocol/18_proto_compute_no_config/source.tir",
-    "target": "benchmarks/g3_mem_protocol/18_proto_compute_no_config/target.mlir"
+    "source": "benchmarks/g3_mem_protocol/23_proto_compute_no_config/source.tir",
+    "target": "benchmarks/g3_mem_protocol/23_proto_compute_no_config/target.mlir"
   },
   {
-    "id": "19_unsup_linalg_matmul",
+    "id": "24_proto_double_config",
+    "group": "g3_mem_protocol",
+    "description": "硬件协议违规：重复执行 accel.config",
+    "expected": "FAIL_PROTOCOL",
+    "source": "benchmarks/g3_mem_protocol/24_proto_double_config/source.tir",
+    "target": "benchmarks/g3_mem_protocol/24_proto_double_config/target.mlir"
+  },
+  {
+    "id": "25_unsup_linalg_matmul",
     "group": "g4_unsupported",
     "description": "未展开的高层算子 linalg.matmul",
     "expected": "UNSUPPORTED",
-    "source": "benchmarks/g4_unsupported/19_unsup_linalg_matmul/source.tir",
-    "target": "benchmarks/g4_unsupported/19_unsup_linalg_matmul/target.mlir"
+    "source": "benchmarks/g4_unsupported/25_unsup_linalg_matmul/source.tir",
+    "target": "benchmarks/g4_unsupported/25_unsup_linalg_matmul/target.mlir"
   },
   {
-    "id": "20_unsup_dynamic_shape",
+    "id": "26_unsup_dynamic_shape",
     "group": "g4_unsupported",
     "description": "动态未知维度 memref<?x?xi32>",
     "expected": "UNSUPPORTED",
-    "source": "benchmarks/g4_unsupported/20_unsup_dynamic_shape/source.tir",
-    "target": "benchmarks/g4_unsupported/20_unsup_dynamic_shape/target.mlir"
+    "source": "benchmarks/g4_unsupported/26_unsup_dynamic_shape/source.tir",
+    "target": "benchmarks/g4_unsupported/26_unsup_dynamic_shape/target.mlir"
   },
   {
-    "id": "21_unsup_float_type",
+    "id": "27_unsup_float_type",
     "group": "g4_unsupported",
     "description": "未建模的浮点元素类型 f32",
     "expected": "UNSUPPORTED",
-    "source": "benchmarks/g4_unsupported/21_unsup_float_type/source.tir",
-    "target": "benchmarks/g4_unsupported/21_unsup_float_type/target.mlir"
+    "source": "benchmarks/g4_unsupported/27_unsup_float_type/source.tir",
+    "target": "benchmarks/g4_unsupported/27_unsup_float_type/target.mlir"
   },
   {
-    "id": "22_unsup_scf_while",
+    "id": "28_unsup_scf_while",
     "group": "g4_unsupported",
     "description": "未支持的动态控制流 scf.while",
     "expected": "UNSUPPORTED",
-    "source": "benchmarks/g4_unsupported/22_unsup_scf_while/source.tir",
-    "target": "benchmarks/g4_unsupported/22_unsup_scf_while/target.mlir"
+    "source": "benchmarks/g4_unsupported/28_unsup_scf_while/source.tir",
+    "target": "benchmarks/g4_unsupported/28_unsup_scf_while/target.mlir"
   }
 ]

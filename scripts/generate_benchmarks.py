@@ -1,8 +1,9 @@
-"""生成 22 组可读、自包含的 TIR + MLIR 评测用例（G1~G4）。"""
+"""生成 28 组可读、自包含的 TIR + MLIR 评测用例（G1~G4）。"""
 
 from __future__ import annotations
 import json
 from pathlib import Path
+import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH = ROOT / "benchmarks"
@@ -16,7 +17,14 @@ def tir_matadd(n: int = 4) -> str:
 """
 
 
-def mlir_matadd(n: int = 4, op: str = "arith.addi", commute: bool = False, stop_j: int | None = None, transpose_out: bool = False, skip_last: bool = False) -> str:
+def mlir_matadd(
+    n: int = 4,
+    op: str = "arith.addi",
+    commute: bool = False,
+    stop_j: int | None = None,
+    transpose_out: bool = False,
+    skip_last: bool = False,
+) -> str:
     sj = stop_j if stop_j is not None else n
     a_var, b_var = ("%b", "%a") if commute else ("%a", "%b")
     out_idx = "%j, %i" if transpose_out else "%i, %j"
@@ -49,36 +57,84 @@ def tir_matsub(n: int = 4) -> str:
 """
 
 
-def tir_gemm(n: int = 4) -> str:
-    return f"""def gemm(A: T.Buffer(({n}, {n}), "int32"), B: T.Buffer(({n}, {n}), "int32"), C: T.Buffer(({n}, {n}), "int32")):
-    for i in range({n}):
+def tir_gemm_rect(m: int = 4, n: int = 4, k: int = 4) -> str:
+    return f"""def gemm(A: T.Buffer(({m}, {k}), "int32"), B: T.Buffer(({k}, {n}), "int32"), C: T.Buffer(({m}, {n}), "int32")):
+    for i in range({m}):
         for j in range({n}):
             C[i, j] = 0
-            for k in range({n}):
+            for k in range({k}):
                 C[i, j] = C[i, j] + A[i, k] * B[k, j]
 """
 
 
-def mlir_gemm_direct(n: int = 4, transpose_b: bool = False, missing_init: bool = False, stop_k: int | None = None) -> str:
-    sk = stop_k if stop_k is not None else n
+def tir_gemm(n: int = 4) -> str:
+    return tir_gemm_rect(n, n, n)
+
+
+def mlir_gemm_rect(
+    m: int = 4,
+    n: int = 4,
+    k: int = 4,
+    transpose_b: bool = False,
+    missing_init: bool = False,
+    stop_k: int | None = None,
+) -> str:
+    sk = stop_k if stop_k is not None else k
     b_idx = "%j, %k" if transpose_b else "%k, %j"
-    init_block = "" if missing_init else f"        memref.store %c0_i32, %arg2[%i, %j] : memref<{n}x{n}xi32>\n"
+    init_block = "" if missing_init else f"        memref.store %c0_i32, %arg2[%i, %j] : memref<{m}x{n}xi32>\n"
     return f"""module {{
-  func.func @gemm(%arg0: memref<{n}x{n}xi32>, %arg1: memref<{n}x{n}xi32>, %arg2: memref<{n}x{n}xi32>) {{
+  func.func @gemm(%arg0: memref<{m}x{k}xi32>, %arg1: memref<{k}x{n}xi32>, %arg2: memref<{m}x{n}xi32>) {{
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
+    %cM = arith.constant {m} : index
     %cN = arith.constant {n} : index
     %cK = arith.constant {sk} : index
     %c0_i32 = arith.constant 0 : i32
-    scf.for %i = %c0 to %cN step %c1 {{
+    scf.for %i = %c0 to %cM step %c1 {{
       scf.for %j = %c0 to %cN step %c1 {{
 {init_block}        scf.for %k = %c0 to %cK step %c1 {{
-          %c = memref.load %arg2[%i, %j] : memref<{n}x{n}xi32>
-          %a = memref.load %arg0[%i, %k] : memref<{n}x{n}xi32>
-          %b = memref.load %arg1[{b_idx}] : memref<{n}x{n}xi32>
+          %c = memref.load %arg2[%i, %j] : memref<{m}x{n}xi32>
+          %a = memref.load %arg0[%i, %k] : memref<{m}x{k}xi32>
+          %b = memref.load %arg1[{b_idx}] : memref<{k}x{n}xi32>
           %p = arith.muli %a, %b : i32
           %s = arith.addi %c, %p : i32
-          memref.store %s, %arg2[%i, %j] : memref<{n}x{n}xi32>
+          memref.store %s, %arg2[%i, %j] : memref<{m}x{n}xi32>
+        }}
+      }}
+    }}
+    return
+  }}
+}}
+"""
+
+
+def mlir_gemm_direct(n: int = 4, transpose_b: bool = False, missing_init: bool = False, stop_k: int | None = None) -> str:
+    return mlir_gemm_rect(n, n, n, transpose_b=transpose_b, missing_init=missing_init, stop_k=stop_k)
+
+
+def mlir_gemm_interchange_rect(m: int = 4, n: int = 4, k: int = 4) -> str:
+    return f"""module {{
+  func.func @gemm_ikj(%arg0: memref<{m}x{k}xi32>, %arg1: memref<{k}x{n}xi32>, %arg2: memref<{m}x{n}xi32>) {{
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %cM = arith.constant {m} : index
+    %cN = arith.constant {n} : index
+    %cK = arith.constant {k} : index
+    %c0_i32 = arith.constant 0 : i32
+    scf.for %i = %c0 to %cM step %c1 {{
+      scf.for %j = %c0 to %cN step %c1 {{
+        memref.store %c0_i32, %arg2[%i, %j] : memref<{m}x{n}xi32>
+      }}
+    }}
+    scf.for %i = %c0 to %cM step %c1 {{
+      scf.for %k = %c0 to %cK step %c1 {{
+        %a = memref.load %arg0[%i, %k] : memref<{m}x{k}xi32>
+        scf.for %j = %c0 to %cN step %c1 {{
+          %c = memref.load %arg2[%i, %j] : memref<{m}x{n}xi32>
+          %b = memref.load %arg1[%k, %j] : memref<{k}x{n}xi32>
+          %p = arith.muli %b, %a : i32
+          %s = arith.addi %p, %c : i32
+          memref.store %s, %arg2[%i, %j] : memref<{m}x{n}xi32>
         }}
       }}
     }}
@@ -89,38 +145,10 @@ def mlir_gemm_direct(n: int = 4, transpose_b: bool = False, missing_init: bool =
 
 
 def mlir_gemm_interchange(n: int = 4) -> str:
-    """循环重排 i-k-j，并在乘加顺序上与 i-j-k 形成结构差异（靠 Z3 证明代数等价）。"""
-    return f"""module {{
-  func.func @gemm_ikj(%arg0: memref<{n}x{n}xi32>, %arg1: memref<{n}x{n}xi32>, %arg2: memref<{n}x{n}xi32>) {{
-    %c0 = arith.constant 0 : index
-    %c1 = arith.constant 1 : index
-    %cN = arith.constant {n} : index
-    %c0_i32 = arith.constant 0 : i32
-    scf.for %i = %c0 to %cN step %c1 {{
-      scf.for %j = %c0 to %cN step %c1 {{
-        memref.store %c0_i32, %arg2[%i, %j] : memref<{n}x{n}xi32>
-      }}
-    }}
-    scf.for %i = %c0 to %cN step %c1 {{
-      scf.for %k = %c0 to %cN step %c1 {{
-        %a = memref.load %arg0[%i, %k] : memref<{n}x{n}xi32>
-        scf.for %j = %c0 to %cN step %c1 {{
-          %c = memref.load %arg2[%i, %j] : memref<{n}x{n}xi32>
-          %b = memref.load %arg1[%k, %j] : memref<{n}x{n}xi32>
-          %p = arith.muli %b, %a : i32
-          %s = arith.addi %p, %c : i32
-          memref.store %s, %arg2[%i, %j] : memref<{n}x{n}xi32>
-        }}
-      }}
-    }}
-    return
-  }}
-}}
-"""
+    return mlir_gemm_interchange_rect(n, n, n)
 
 
 def mlir_gemm_tiled(n: int = 4, tile: int = 2) -> str:
-    """2x2 循环分块（Loop Tiling）GEMM。"""
     return f"""module {{
   func.func @gemm_tiled(%arg0: memref<{n}x{n}xi32>, %arg1: memref<{n}x{n}xi32>, %arg2: memref<{n}x{n}xi32>) {{
     %c0 = arith.constant 0 : index
@@ -178,9 +206,14 @@ def write_case(group: str, cid: str, desc: str, expected: str, src_text: str, tg
 
 
 def main() -> None:
+    for grp in ("g1_valid", "g2_semantic_bugs", "g3_mem_protocol", "g4_unsupported"):
+        gdir = BENCH / grp
+        if gdir.exists():
+            shutil.rmtree(gdir)
+
     manifest: list[dict] = []
 
-    # ===== G1: 合法等价变换 (6 cases) =====
+    # ===== G1: 合法等价变换与扩展算子 (9 cases) =====
     write_case("g1_valid", "01_matadd_direct", "4x4 矩阵加法直接降级", "PASS", tir_matadd(4), mlir_matadd(4), manifest)
     write_case("g1_valid", "02_matsub_direct", "4x4 矩阵减法直接降级", "PASS", tir_matsub(4), mlir_matadd(4, op="arith.subi"), manifest)
     write_case("g1_valid", "03_matadd_commute", "4x4 矩阵加法交换律重排 (A+B -> B+A)", "PASS", tir_matadd(4), mlir_matadd(4, commute=True), manifest)
@@ -188,14 +221,71 @@ def main() -> None:
     write_case("g1_valid", "05_gemm_interchange", "4x4 GEMM 循环重排 (ijk -> ikj) 与乘加交换", "PASS", tir_gemm(4), mlir_gemm_interchange(4), manifest)
     write_case("g1_valid", "06_gemm_tiled", "4x4 GEMM 2x2 循环分块 (Loop Tiling)", "PASS", tir_gemm(4), mlir_gemm_tiled(4, 2), manifest)
 
-    # ===== G2: 语义错误变异体 (8 cases) =====
-    write_case("g2_semantic_bugs", "07_bug_add_to_sub", "算子误替换 (+ 误降级为 -)", "FAIL_SEMANTIC", tir_matadd(4), mlir_matadd(4, op="arith.subi"), manifest)
-    write_case("g2_semantic_bugs", "08_bug_gemm_transpose_b", "GEMM B 矩阵转置错位 (B[k,j] -> B[j,k])", "FAIL_SEMANTIC", tir_gemm(4), mlir_gemm_direct(4, transpose_b=True), manifest)
-    write_case("g2_semantic_bugs", "09_bug_gemm_missing_init", "GEMM 累加初始化漏清零", "FAIL_SEMANTIC", tir_gemm(4), mlir_gemm_direct(4, missing_init=True), manifest)
-    write_case("g2_semantic_bugs", "10_bug_loop_off_by_one", "循环边界 off-by-one (少算最后一列)", "FAIL_SEMANTIC", tir_matadd(4), mlir_matadd(4, skip_last=True), manifest)
-    write_case("g2_semantic_bugs", "11_bug_output_transposed", "输出索引写反 (C[i,j] -> C[j,i])", "FAIL_SEMANTIC", tir_matadd(4), mlir_matadd(4, transpose_out=True), manifest)
+    # 07: 位运算与移位组合 (A & B) ^ (A << 1)
+    tir_bit = """def ew_bitwise(A: T.Buffer((4, 4), "int32"), B: T.Buffer((4, 4), "int32"), C: T.Buffer((4, 4), "int32")):
+    for i in range(4):
+        for j in range(4):
+            C[i, j] = (A[i, j] & B[i, j]) ^ (A[i, j] << 1)
+"""
+    mlir_bit = """module {
+  func.func @ew_bitwise(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>, %arg2: memref<4x4xi32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c1_i32 = arith.constant 1 : i32
+    scf.for %i = %c0 to %c4 step %c1 {
+      scf.for %j = %c0 to %c4 step %c1 {
+        %a = memref.load %arg0[%i, %j] : memref<4x4xi32>
+        %b = memref.load %arg1[%i, %j] : memref<4x4xi32>
+        %t1 = arith.andi %b, %a : i32
+        %t2 = arith.shli %a, %c1_i32 : i32
+        %v = arith.xori %t2, %t1 : i32
+        memref.store %v, %arg2[%i, %j] : memref<4x4xi32>
+      }
+    }
+    return
+  }
+}
+"""
+    write_case("g1_valid", "07_ew_bitwise_shift", "逐元素位运算与移位组合及交换等价", "PASS", tir_bit, mlir_bit, manifest)
 
-    # 12: 常量缩放系数错误
+    # 08: 有符号极值 min(A,B) + max(A,B) == A + B（经典位向量恒等变换）
+    tir_minmax = """def ew_minmax(A: T.Buffer((4, 4), "int32"), B: T.Buffer((4, 4), "int32"), C: T.Buffer((4, 4), "int32")):
+    for i in range(4):
+        for j in range(4):
+            C[i, j] = T.min(A[i, j], B[i, j]) + T.max(A[i, j], B[i, j])
+"""
+    mlir_minmax = """module {
+  func.func @ew_minmax(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>, %arg2: memref<4x4xi32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    scf.for %i = %c0 to %c4 step %c1 {
+      scf.for %j = %c0 to %c4 step %c1 {
+        %a = memref.load %arg0[%i, %j] : memref<4x4xi32>
+        %b = memref.load %arg1[%i, %j] : memref<4x4xi32>
+        %mn = arith.minsi %a, %b : i32
+        %mx = arith.maxsi %a, %b : i32
+        %v = arith.addi %mx, %mn : i32
+        memref.store %v, %arg2[%i, %j] : memref<4x4xi32>
+      }
+    }
+    return
+  }
+}
+"""
+    write_case("g1_valid", "08_ew_minmax", "有符号极值算子 minsi/maxsi 交换等价", "PASS", tir_minmax, mlir_minmax, manifest)
+
+    # 09: 非对齐尾块矩形 GEMM 6x5x7
+    write_case("g1_valid", "09_gemm_non_aligned_6x5", "非对齐矩形 GEMM 6x5x7 循环重排等价", "PASS", tir_gemm_rect(6, 5, 7), mlir_gemm_interchange_rect(6, 5, 7), manifest)
+
+    # ===== G2: 语义错误变异体 (9 cases) =====
+    write_case("g2_semantic_bugs", "10_bug_add_to_sub", "算子误替换 (+ 误降级为 -)", "FAIL_SEMANTIC", tir_matadd(4), mlir_matadd(4, op="arith.subi"), manifest)
+    write_case("g2_semantic_bugs", "11_bug_gemm_transpose_b", "GEMM B 矩阵转置错位 (B[k,j] -> B[j,k])", "FAIL_SEMANTIC", tir_gemm(4), mlir_gemm_direct(4, transpose_b=True), manifest)
+    write_case("g2_semantic_bugs", "12_bug_gemm_missing_init", "GEMM 累加初始化漏清零", "FAIL_SEMANTIC", tir_gemm(4), mlir_gemm_direct(4, missing_init=True), manifest)
+    write_case("g2_semantic_bugs", "13_bug_loop_off_by_one", "循环边界 off-by-one (少算最后一列)", "FAIL_SEMANTIC", tir_matadd(4), mlir_matadd(4, skip_last=True), manifest)
+    write_case("g2_semantic_bugs", "14_bug_output_transposed", "输出索引写反 (C[i,j] -> C[j,i])", "FAIL_SEMANTIC", tir_matadd(4), mlir_matadd(4, transpose_out=True), manifest)
+
     tir_scale = """def scale_add(A: T.Buffer((4, 4), "int32"), B: T.Buffer((4, 4), "int32"), C: T.Buffer((4, 4), "int32")):
     for i in range(4):
         for j in range(4):
@@ -220,12 +310,9 @@ def main() -> None:
   }
 }
 """
-    write_case("g2_semantic_bugs", "12_bug_wrong_scale_const", "常量折叠系数错误 (2*A+B 误为 3*A+B)", "FAIL_SEMANTIC", tir_scale, mlir_scale_bug, manifest)
+    write_case("g2_semantic_bugs", "15_bug_wrong_scale_const", "常量折叠系数错误 (2*A+B 误为 3*A+B)", "FAIL_SEMANTIC", tir_scale, mlir_scale_bug, manifest)
+    write_case("g2_semantic_bugs", "16_bug_gemm_k_truncated", "GEMM 归约维度 K 截断 (少累加最后一项)", "FAIL_SEMANTIC", tir_gemm(4), mlir_gemm_direct(4, stop_k=3), manifest)
 
-    # 13: GEMM K 维度截断（分块/归约丢尾块）
-    write_case("g2_semantic_bugs", "13_bug_gemm_k_truncated", "GEMM 归约维度 K 截断 (少累加最后一项)", "FAIL_SEMANTIC", tir_gemm(4), mlir_gemm_direct(4, stop_k=3), manifest)
-
-    # 14: 分配律误写 ((A+B)*2 误降级为 A*2+B)
     tir_dist = """def dist_expr(A: T.Buffer((4, 4), "int32"), B: T.Buffer((4, 4), "int32"), C: T.Buffer((4, 4), "int32")):
     for i in range(4):
         for j in range(4):
@@ -250,9 +337,12 @@ def main() -> None:
   }
 }
 """
-    write_case("g2_semantic_bugs", "14_bug_distributive_error", "代数重写错误 ((A+B)*2 误降级为 A*2+B)", "FAIL_SEMANTIC", tir_dist, mlir_dist_bug, manifest)
+    write_case("g2_semantic_bugs", "17_bug_distributive_error", "代数重写错误 ((A+B)*2 误降级为 A*2+B)", "FAIL_SEMANTIC", tir_dist, mlir_dist_bug, manifest)
 
-    # ===== G3: 内存与协议违规 (4 cases) =====
+    # 18: 减法操作数反序 (A - B 误降级为 B - A)
+    write_case("g2_semantic_bugs", "18_bug_sub_operand_order", "减法操作数反序 (A-B 误降级为 B-A)", "FAIL_SEMANTIC", tir_matsub(4), mlir_matadd(4, op="arith.subi", commute=True), manifest)
+
+    # ===== G3: 内存与协议违规 (6 cases) =====
     mlir_oob = """module {
   func.func @oob_read(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>, %arg2: memref<4x4xi32>) {
     %c0 = arith.constant 0 : index
@@ -271,7 +361,7 @@ def main() -> None:
   }
 }
 """
-    write_case("g3_mem_protocol", "15_mem_oob_read", "数组越界读取 (A[i, j+1] 超出列边界)", "FAIL_MEMORY", tir_matadd(4), mlir_oob, manifest)
+    write_case("g3_mem_protocol", "19_mem_oob_read", "数组越界读取 (A[i, j+1] 超出列边界)", "FAIL_MEMORY", tir_matadd(4), mlir_oob, manifest)
 
     mlir_uninit = """module {
   func.func @uninit_read(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>, %arg2: memref<4x4xi32>) {
@@ -291,7 +381,34 @@ def main() -> None:
   }
 }
 """
-    write_case("g3_mem_protocol", "16_mem_uninit_read", "未初始化局部缓冲区读取 (memref.alloc)", "FAIL_MEMORY", tir_matadd(4), mlir_uninit, manifest)
+    write_case("g3_mem_protocol", "20_mem_uninit_read", "未初始化局部缓冲区读取 (memref.alloc)", "FAIL_MEMORY", tir_matadd(4), mlir_uninit, manifest)
+
+    mlir_uaf = """module {
+  func.func @uaf_read(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>, %arg2: memref<4x4xi32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %tmp = memref.alloc() : memref<4x4xi32>
+    scf.for %i = %c0 to %c4 step %c1 {
+      scf.for %j = %c0 to %c4 step %c1 {
+        %a = memref.load %arg0[%i, %j] : memref<4x4xi32>
+        memref.store %a, %tmp[%i, %j] : memref<4x4xi32>
+      }
+    }
+    memref.dealloc %tmp : memref<4x4xi32>
+    scf.for %i = %c0 to %c4 step %c1 {
+      scf.for %j = %c0 to %c4 step %c1 {
+        %t = memref.load %tmp[%i, %j] : memref<4x4xi32>
+        %b = memref.load %arg1[%i, %j] : memref<4x4xi32>
+        %v = arith.addi %t, %b : i32
+        memref.store %v, %arg2[%i, %j] : memref<4x4xi32>
+      }
+    }
+    return
+  }
+}
+"""
+    write_case("g3_mem_protocol", "21_mem_uaf_read", "局部缓冲区释放后读取 (USE_AFTER_FREE)", "FAIL_MEMORY", tir_matadd(4), mlir_uaf, manifest)
 
     tir_proto_ok = """def accel_add(A: T.Buffer((4, 4), "int32"), B: T.Buffer((4, 4), "int32"), C: T.Buffer((4, 4), "int32")):
     T.accel_config()
@@ -320,7 +437,7 @@ def main() -> None:
   }
 }
 """
-    write_case("g3_mem_protocol", "17_proto_missing_release", "硬件协议违规：缺少 accel.release 导致资源泄漏", "FAIL_PROTOCOL", tir_proto_ok, mlir_missing_rel, manifest)
+    write_case("g3_mem_protocol", "22_proto_missing_release", "硬件协议违规：缺少 accel.release 导致资源泄漏", "FAIL_PROTOCOL", tir_proto_ok, mlir_missing_rel, manifest)
 
     mlir_no_cfg = """module {
   func.func @accel_add(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>, %arg2: memref<4x4xi32>) {
@@ -341,7 +458,30 @@ def main() -> None:
   }
 }
 """
-    write_case("g3_mem_protocol", "18_proto_compute_no_config", "硬件协议违规：未 config 即执行 accel.compute", "FAIL_PROTOCOL", tir_proto_ok, mlir_no_cfg, manifest)
+    write_case("g3_mem_protocol", "23_proto_compute_no_config", "硬件协议违规：未 config 即执行 accel.compute", "FAIL_PROTOCOL", tir_proto_ok, mlir_no_cfg, manifest)
+
+    mlir_dbl_cfg = """module {
+  func.func @accel_add(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>, %arg2: memref<4x4xi32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    "accel.config"() : () -> ()
+    "accel.config"() : () -> ()
+    scf.for %i = %c0 to %c4 step %c1 {
+      scf.for %j = %c0 to %c4 step %c1 {
+        "accel.compute"() : () -> ()
+        %a = memref.load %arg0[%i, %j] : memref<4x4xi32>
+        %b = memref.load %arg1[%i, %j] : memref<4x4xi32>
+        %v = arith.addi %a, %b : i32
+        memref.store %v, %arg2[%i, %j] : memref<4x4xi32>
+      }
+    }
+    "accel.release"() : () -> ()
+    return
+  }
+}
+"""
+    write_case("g3_mem_protocol", "24_proto_double_config", "硬件协议违规：重复执行 accel.config", "FAIL_PROTOCOL", tir_proto_ok, mlir_dbl_cfg, manifest)
 
     # ===== G4: 边界与未支持构造 (4 cases) =====
     mlir_linalg = """module {
@@ -351,7 +491,7 @@ def main() -> None:
   }
 }
 """
-    write_case("g4_unsupported", "19_unsup_linalg_matmul", "未展开的高层算子 linalg.matmul", "UNSUPPORTED", tir_gemm(4), mlir_linalg, manifest)
+    write_case("g4_unsupported", "25_unsup_linalg_matmul", "未展开的高层算子 linalg.matmul", "UNSUPPORTED", tir_gemm(4), mlir_linalg, manifest)
 
     mlir_dyn = """module {
   func.func @dyn_add(%arg0: memref<?x?xi32>, %arg1: memref<?x?xi32>, %arg2: memref<?x?xi32>) {
@@ -359,7 +499,7 @@ def main() -> None:
   }
 }
 """
-    write_case("g4_unsupported", "20_unsup_dynamic_shape", "动态未知维度 memref<?x?xi32>", "UNSUPPORTED", tir_matadd(4), mlir_dyn, manifest)
+    write_case("g4_unsupported", "26_unsup_dynamic_shape", "动态未知维度 memref<?x?xi32>", "UNSUPPORTED", tir_matadd(4), mlir_dyn, manifest)
 
     mlir_f32 = """module {
   func.func @float_add(%arg0: memref<4x4xf32>, %arg1: memref<4x4xf32>, %arg2: memref<4x4xf32>) {
@@ -367,7 +507,7 @@ def main() -> None:
   }
 }
 """
-    write_case("g4_unsupported", "21_unsup_float_type", "未建模的浮点元素类型 f32", "UNSUPPORTED", tir_matadd(4), mlir_f32, manifest)
+    write_case("g4_unsupported", "27_unsup_float_type", "未建模的浮点元素类型 f32", "UNSUPPORTED", tir_matadd(4), mlir_f32, manifest)
 
     mlir_while = """module {
   func.func @while_loop(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>, %arg2: memref<4x4xi32>) {
@@ -376,7 +516,7 @@ def main() -> None:
   }
 }
 """
-    write_case("g4_unsupported", "22_unsup_scf_while", "未支持的动态控制流 scf.while", "UNSUPPORTED", tir_matadd(4), mlir_while, manifest)
+    write_case("g4_unsupported", "28_unsup_scf_while", "未支持的动态控制流 scf.while", "UNSUPPORTED", tir_matadd(4), mlir_while, manifest)
 
     (BENCH / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"已生成 {len(manifest)} 组评测用例至 {BENCH}")
