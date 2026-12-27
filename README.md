@@ -44,12 +44,18 @@ uv venv && source .venv/bin/activate
 uv pip install -r requirements.txt
 ```
 
-## 一键复现全部实验
+## 一键复现全部实验与单元测试
 
-执行以下命令即可自动跑完 **28 组基准测试用例**、**梯度 A（2×2 ~ 32×32 方阵规模与 Fast-Path 消融）** 以及 **梯度 B（固定 4×4 输出、K=4 ~ 512 归约深度与峰值内存压测）**，并在终端打印汇总表、输出 `results/benchmark_results.csv`、`results/scaling_ablation.csv` 与 `results/k_depth_scaling.csv`：
+执行以下命令即可自动跑完 **36 组基准测试用例**、**梯度 A（2×2 ~ 32×32 三级 Fast-Path 消融）** 以及 **梯度 B（固定 4×4 输出、K=4 ~ 512 归约深度与峰值内存压测）**，并在终端打印汇总表、输出 `results/benchmark_results.csv`、`results/scaling_ablation.csv` 与 `results/k_depth_scaling.csv`：
 
 ```bash
 bash run_eval.sh
+```
+
+运行单元测试套件（需安装 `pytest`）：
+
+```bash
+pytest -v
 ```
 
 ## 单用例命令行用法
