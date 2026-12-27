@@ -518,6 +518,228 @@ def main() -> None:
 """
     write_case("g4_unsupported", "28_unsup_scf_while", "未支持的动态控制流 scf.while", "UNSUPPORTED", tir_matadd(4), mlir_while, manifest)
 
+    # ===== v3.0 扩展：控制流（scf.if / cmpi / select）、非对齐尾块保护与融合算子 (8 cases, 共 36 组) =====
+    tir_relu = """def relu(A: T.Buffer((4, 4), "int32"), C: T.Buffer((4, 4), "int32")):
+    for i in range(4):
+        for j in range(4):
+            C[i, j] = A[i, j] if A[i, j] > 0 else 0
+"""
+    mlir_relu = """module {
+  func.func @relu(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %z = arith.constant 0 : i32
+    scf.for %i = %c0 to %c4 step %c1 {
+      scf.for %j = %c0 to %c4 step %c1 {
+        %a = memref.load %arg0[%i, %j] : memref<4x4xi32>
+        %cond = arith.cmpi sgt, %a, %z : i32
+        %v = arith.select %cond, %a, %z : i32
+        memref.store %v, %arg1[%i, %j] : memref<4x4xi32>
+      }
+    }
+    return
+  }
+}
+"""
+    write_case("g1_valid", "29_ew_relu_select", "ReLU 激活降级 (arith.cmpi sgt + arith.select)", "PASS", tir_relu, mlir_relu, manifest)
+
+    tir_clamp = """def clamp(A: T.Buffer((4, 4), "int32"), C: T.Buffer((4, 4), "int32")):
+    for i in range(4):
+        for j in range(4):
+            if A[i, j] < 0:
+                C[i, j] = 0
+            else:
+                if A[i, j] > 10:
+                    C[i, j] = 10
+                else:
+                    C[i, j] = A[i, j]
+"""
+    mlir_clamp = """module {
+  func.func @clamp(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %z = arith.constant 0 : i32
+    %ten = arith.constant 10 : i32
+    scf.for %i = %c0 to %c4 step %c1 {
+      scf.for %j = %c0 to %c4 step %c1 {
+        %a = memref.load %arg0[%i, %j] : memref<4x4xi32>
+        %lt0 = arith.cmpi slt, %a, %z : i32
+        scf.if %lt0 {
+          memref.store %z, %arg1[%i, %j] : memref<4x4xi32>
+        } else {
+          %gt10 = arith.cmpi sgt, %a, %ten : i32
+          scf.if %gt10 {
+            memref.store %ten, %arg1[%i, %j] : memref<4x4xi32>
+          } else {
+            memref.store %a, %arg1[%i, %j] : memref<4x4xi32>
+          }
+        }
+      }
+    }
+    return
+  }
+}
+"""
+    write_case("g1_valid", "30_ew_clamp_if", "嵌套 scf.if 数据条件分支截断 Clamp [0, 10]", "PASS", tir_clamp, mlir_clamp, manifest)
+
+    def mlir_gemm_tiled_guarded_5x5(bound_i: int = 5, pred: str = "slt") -> str:
+        return f"""module {{
+  func.func @gemm_tiled_5x5(%arg0: memref<5x5xi32>, %arg1: memref<5x5xi32>, %arg2: memref<5x5xi32>) {{
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c5 = arith.constant 5 : index
+    %cB = arith.constant {bound_i} : index
+    %c6 = arith.constant 6 : index
+    %z = arith.constant 0 : i32
+    scf.for %i = %c0 to %c5 step %c1 {{
+      scf.for %j = %c0 to %c5 step %c1 {{
+        memref.store %z, %arg2[%i, %j] : memref<5x5xi32>
+      }}
+    }}
+    scf.for %bi = %c0 to %c6 step %c2 {{
+      scf.for %bj = %c0 to %c6 step %c2 {{
+        scf.for %bk = %c0 to %c6 step %c2 {{
+          scf.for %ii = %c0 to %c2 step %c1 {{
+            %i = arith.addi %bi, %ii : index
+            %ci = arith.cmpi {pred}, %i, %cB : index
+            scf.if %ci {{
+              scf.for %jj = %c0 to %c2 step %c1 {{
+                %j = arith.addi %bj, %jj : index
+                %cj = arith.cmpi {pred}, %j, %cB : index
+                scf.if %cj {{
+                  scf.for %kk = %c0 to %c2 step %c1 {{
+                    %k = arith.addi %bk, %kk : index
+                    %ck = arith.cmpi slt, %k, %c5 : index
+                    scf.if %ck {{
+                      %c = memref.load %arg2[%i, %j] : memref<5x5xi32>
+                      %a = memref.load %arg0[%i, %k] : memref<5x5xi32>
+                      %b = memref.load %arg1[%k, %j] : memref<5x5xi32>
+                      %p = arith.muli %a, %b : i32
+                      %s = arith.addi %c, %p : i32
+                      memref.store %s, %arg2[%i, %j] : memref<5x5xi32>
+                    }}
+                  }}
+                }}
+              }}
+            }}
+          }}
+        }}
+      }}
+    }}
+    return
+  }}
+}}
+"""
+
+    write_case(
+        "g1_valid",
+        "31_gemm_tiled_guarded_5x5",
+        "非对齐 5x5 GEMM 2x2 分块 + scf.if 尾块边界保护",
+        "PASS",
+        tir_gemm(5),
+        mlir_gemm_tiled_guarded_5x5(bound_i=5, pred="slt"),
+        manifest,
+    )
+
+    tir_fused_gemm_relu = """def fused_gemm_relu(A: T.Buffer((4, 4), "int32"), B: T.Buffer((4, 4), "int32"), C: T.Buffer((4, 4), "int32")):
+    for i in range(4):
+        for j in range(4):
+            C[i, j] = 0
+            for k in range(4):
+                C[i, j] = C[i, j] + A[i, k] * B[k, j]
+            val = C[i, j]
+            C[i, j] = val if val > 0 else 0
+"""
+    mlir_fused_gemm_relu = """module {
+  func.func @fused_gemm_relu(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>, %arg2: memref<4x4xi32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %z = arith.constant 0 : i32
+    scf.for %i = %c0 to %c4 step %c1 {
+      scf.for %j = %c0 to %c4 step %c1 {
+        memref.store %z, %arg2[%i, %j] : memref<4x4xi32>
+      }
+    }
+    scf.for %i = %c0 to %c4 step %c1 {
+      scf.for %k = %c0 to %c4 step %c1 {
+        scf.for %j = %c0 to %c4 step %c1 {
+          %c = memref.load %arg2[%i, %j] : memref<4x4xi32>
+          %a = memref.load %arg0[%i, %k] : memref<4x4xi32>
+          %b = memref.load %arg1[%k, %j] : memref<4x4xi32>
+          %p = arith.muli %b, %a : i32
+          %s = arith.addi %p, %c : i32
+          memref.store %s, %arg2[%i, %j] : memref<4x4xi32>
+        }
+      }
+    }
+    scf.for %i = %c0 to %c4 step %c1 {
+      scf.for %j = %c0 to %c4 step %c1 {
+        %v = memref.load %arg2[%i, %j] : memref<4x4xi32>
+        %pos = arith.cmpi sgt, %v, %z : i32
+        %out = arith.select %pos, %v, %z : i32
+        memref.store %out, %arg2[%i, %j] : memref<4x4xi32>
+      }
+    }
+    return
+  }
+}
+"""
+    write_case(
+        "g1_valid",
+        "32_fused_gemm_relu",
+        "融合算子 Fused GEMM(ikj 重排+交换) + ReLU",
+        "PASS",
+        tir_fused_gemm_relu,
+        mlir_fused_gemm_relu,
+        manifest,
+    )
+
+    mlir_relu_wrong_pred = mlir_relu.replace("arith.cmpi sgt", "arith.cmpi slt")
+    write_case(
+        "g2_semantic_bugs",
+        "33_bug_relu_wrong_pred",
+        "ReLU 比较谓词误降级 (sgt -> slt)",
+        "FAIL_SEMANTIC",
+        tir_relu,
+        mlir_relu_wrong_pred,
+        manifest,
+    )
+
+    write_case(
+        "g2_semantic_bugs",
+        "34_bug_tiled_guard_off_by_one",
+        "非对齐分块尾块保护边界少 1 (< 5 误作 < 4)",
+        "FAIL_SEMANTIC",
+        tir_gemm(5),
+        mlir_gemm_tiled_guarded_5x5(bound_i=4, pred="slt"),
+        manifest,
+    )
+
+    mlir_select_swap = mlir_relu.replace("arith.select %cond, %a, %z", "arith.select %cond, %z, %a")
+    write_case(
+        "g2_semantic_bugs",
+        "35_bug_select_branch_swap",
+        "arith.select 真假分支操作数写反",
+        "FAIL_SEMANTIC",
+        tir_relu,
+        mlir_select_swap,
+        manifest,
+    )
+
+    write_case(
+        "g3_mem_protocol",
+        "36_mem_guard_oob_le",
+        "非对齐分块边界保护误用 <= 5 导致尾块数组越界",
+        "FAIL_MEMORY",
+        tir_gemm(5),
+        mlir_gemm_tiled_guarded_5x5(bound_i=5, pred="sle"),
+        manifest,
+    )
+
     (BENCH / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"已生成 {len(manifest)} 组评测用例至 {BENCH}")
 

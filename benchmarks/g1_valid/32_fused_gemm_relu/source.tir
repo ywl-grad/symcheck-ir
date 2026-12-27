@@ -1,0 +1,8 @@
+def fused_gemm_relu(A: T.Buffer((4, 4), "int32"), B: T.Buffer((4, 4), "int32"), C: T.Buffer((4, 4), "int32")):
+    for i in range(4):
+        for j in range(4):
+            C[i, j] = 0
+            for k in range(4):
+                C[i, j] = C[i, j] + A[i, k] * B[k, j]
+            val = C[i, j]
+            C[i, j] = val if val > 0 else 0

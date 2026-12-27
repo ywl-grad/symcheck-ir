@@ -222,5 +222,69 @@
     "expected": "UNSUPPORTED",
     "source": "benchmarks/g4_unsupported/28_unsup_scf_while/source.tir",
     "target": "benchmarks/g4_unsupported/28_unsup_scf_while/target.mlir"
+  },
+  {
+    "id": "29_ew_relu_select",
+    "group": "g1_valid",
+    "description": "ReLU 激活降级 (arith.cmpi sgt + arith.select)",
+    "expected": "PASS",
+    "source": "benchmarks/g1_valid/29_ew_relu_select/source.tir",
+    "target": "benchmarks/g1_valid/29_ew_relu_select/target.mlir"
+  },
+  {
+    "id": "30_ew_clamp_if",
+    "group": "g1_valid",
+    "description": "嵌套 scf.if 数据条件分支截断 Clamp [0, 10]",
+    "expected": "PASS",
+    "source": "benchmarks/g1_valid/30_ew_clamp_if/source.tir",
+    "target": "benchmarks/g1_valid/30_ew_clamp_if/target.mlir"
+  },
+  {
+    "id": "31_gemm_tiled_guarded_5x5",
+    "group": "g1_valid",
+    "description": "非对齐 5x5 GEMM 2x2 分块 + scf.if 尾块边界保护",
+    "expected": "PASS",
+    "source": "benchmarks/g1_valid/31_gemm_tiled_guarded_5x5/source.tir",
+    "target": "benchmarks/g1_valid/31_gemm_tiled_guarded_5x5/target.mlir"
+  },
+  {
+    "id": "32_fused_gemm_relu",
+    "group": "g1_valid",
+    "description": "融合算子 Fused GEMM(ikj 重排+交换) + ReLU",
+    "expected": "PASS",
+    "source": "benchmarks/g1_valid/32_fused_gemm_relu/source.tir",
+    "target": "benchmarks/g1_valid/32_fused_gemm_relu/target.mlir"
+  },
+  {
+    "id": "33_bug_relu_wrong_pred",
+    "group": "g2_semantic_bugs",
+    "description": "ReLU 比较谓词误降级 (sgt -> slt)",
+    "expected": "FAIL_SEMANTIC",
+    "source": "benchmarks/g2_semantic_bugs/33_bug_relu_wrong_pred/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/33_bug_relu_wrong_pred/target.mlir"
+  },
+  {
+    "id": "34_bug_tiled_guard_off_by_one",
+    "group": "g2_semantic_bugs",
+    "description": "非对齐分块尾块保护边界少 1 (< 5 误作 < 4)",
+    "expected": "FAIL_SEMANTIC",
+    "source": "benchmarks/g2_semantic_bugs/34_bug_tiled_guard_off_by_one/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/34_bug_tiled_guard_off_by_one/target.mlir"
+  },
+  {
+    "id": "35_bug_select_branch_swap",
+    "group": "g2_semantic_bugs",
+    "description": "arith.select 真假分支操作数写反",
+    "expected": "FAIL_SEMANTIC",
+    "source": "benchmarks/g2_semantic_bugs/35_bug_select_branch_swap/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/35_bug_select_branch_swap/target.mlir"
+  },
+  {
+    "id": "36_mem_guard_oob_le",
+    "group": "g3_mem_protocol",
+    "description": "非对齐分块边界保护误用 <= 5 导致尾块数组越界",
+    "expected": "FAIL_MEMORY",
+    "source": "benchmarks/g3_mem_protocol/36_mem_guard_oob_le/source.tir",
+    "target": "benchmarks/g3_mem_protocol/36_mem_guard_oob_le/target.mlir"
   }
 ]

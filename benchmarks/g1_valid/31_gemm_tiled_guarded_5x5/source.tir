@@ -1,0 +1,6 @@
+def gemm(A: T.Buffer((5, 5), "int32"), B: T.Buffer((5, 5), "int32"), C: T.Buffer((5, 5), "int32")):
+    for i in range(5):
+        for j in range(5):
+            C[i, j] = 0
+            for k in range(5):
+                C[i, j] = C[i, j] + A[i, k] * B[k, j]

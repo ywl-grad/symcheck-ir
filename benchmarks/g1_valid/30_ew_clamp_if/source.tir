@@ -1,0 +1,10 @@
+def clamp(A: T.Buffer((4, 4), "int32"), C: T.Buffer((4, 4), "int32")):
+    for i in range(4):
+        for j in range(4):
+            if A[i, j] < 0:
+                C[i, j] = 0
+            else:
+                if A[i, j] > 10:
+                    C[i, j] = 10
+                else:
+                    C[i, j] = A[i, j]
