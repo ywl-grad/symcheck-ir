@@ -1,27 +1,43 @@
-"""TIR 前端：通过 Python AST 解析类 TileLang/TVM TIR 核函数并转换为统一 IR。"""
+"""TIR 前端：通过 Python AST 解析类 TileLang/TVM TIR 核函数（含条件分支、比较与选择）并转换为统一 IR。"""
 
 from __future__ import annotations
 import ast
 from pathlib import Path
-from typing import List, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from symcheck.core.errors import Origin, UnsupportedConstructError
 from symcheck.core.ir import (
     BinOp,
     BufferDecl,
+    CmpOp,
     ConstOp,
     DeallocOp,
     ForOp,
     IdxBinOp,
+    IdxCmp,
+    IdxCond,
     IdxConst,
+    IdxLogicOp,
     IdxVar,
+    IfOp,
     IndexExpr,
     LoadOp,
     Program,
     ProtocolOp,
+    SelectOp,
     Stmt,
     StoreOp,
 )
+
+
+_CMP_PRED_MAP = {
+    ast.Eq: "eq",
+    ast.NotEq: "ne",
+    ast.Lt: "slt",
+    ast.LtE: "sle",
+    ast.Gt: "sgt",
+    ast.GtE: "sge",
+}
 
 
 class _TirLowering:
@@ -37,14 +53,16 @@ class _TirLowering:
     def origin(self, node: ast.AST) -> Origin:
         return Origin(self.filename, getattr(node, "lineno", 1))
 
-    def parse_index(self, node: ast.AST) -> IndexExpr:
+    def parse_index(self, node: ast.AST, idx_vars: Set[str]) -> IndexExpr:
         if isinstance(node, ast.Constant) and isinstance(node.value, int):
             return IdxConst(node.value)
         if isinstance(node, ast.Name):
-            return IdxVar(node.id)
+            if node.id in idx_vars:
+                return IdxVar(node.id)
+            raise UnsupportedConstructError(f"未知的索引变量: {node.id}", self.origin(node))
         if isinstance(node, ast.BinOp):
-            lhs = self.parse_index(node.left)
-            rhs = self.parse_index(node.right)
+            lhs = self.parse_index(node.left, idx_vars)
+            rhs = self.parse_index(node.right, idx_vars)
             if isinstance(node.op, ast.Add):
                 return IdxBinOp("add", lhs, rhs)
             if isinstance(node.op, ast.Sub):
@@ -53,15 +71,69 @@ class _TirLowering:
                 return IdxBinOp("mul", lhs, rhs)
         raise UnsupportedConstructError(f"不支持的索引表达式: {ast.dump(node)}", self.origin(node))
 
-    def parse_subscript_indices(self, sub: ast.Subscript) -> Tuple[str, IndexExpr, IndexExpr]:
+    def try_parse_idx_cond(self, node: ast.AST, idx_vars: Set[str]) -> Optional[IdxCond]:
+        """尝试将条件表达式解析为纯静态索引条件（含 and/or 组合）；若涉及张量数据则返回 None。"""
+        if isinstance(node, ast.BoolOp):
+            op_name = "and" if isinstance(node.op, ast.And) else ("or" if isinstance(node.op, ast.Or) else None)
+            if op_name is None or len(node.values) < 2:
+                return None
+            acc = self.try_parse_idx_cond(node.values[0], idx_vars)
+            if acc is None:
+                return None
+            for v in node.values[1:]:
+                nxt = self.try_parse_idx_cond(v, idx_vars)
+                if nxt is None:
+                    return None
+                acc = IdxLogicOp(op_name, acc, nxt)
+            return acc
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            pred = _CMP_PRED_MAP.get(type(node.ops[0]))
+            if pred is None:
+                return None
+            try:
+                lhs = self.parse_index(node.left, idx_vars)
+                rhs = self.parse_index(node.comparators[0], idx_vars)
+                return IdxCmp(pred, lhs, rhs)
+            except UnsupportedConstructError:
+                return None
+        return None
+
+    def parse_subscript_indices(self, sub: ast.Subscript, idx_vars: Set[str]) -> Tuple[str, IndexExpr, IndexExpr]:
         if not isinstance(sub.value, ast.Name):
             raise UnsupportedConstructError("仅支持简单缓冲区名下标访问", self.origin(sub))
         sl = sub.slice
         if not isinstance(sl, ast.Tuple) or len(sl.elts) != 2:
             raise UnsupportedConstructError("仅支持二维缓冲区下标 [i, j]", self.origin(sub))
-        return sub.value.id, self.parse_index(sl.elts[0]), self.parse_index(sl.elts[1])
+        return sub.value.id, self.parse_index(sl.elts[0], idx_vars), self.parse_index(sl.elts[1], idx_vars)
 
-    def lower_expr(self, expr: ast.AST, out: List[Stmt]) -> str:
+    def lower_cond_expr(
+        self,
+        expr: ast.AST,
+        out: List[Stmt],
+        idx_vars: Set[str],
+        scalar_env: Dict[str, str],
+    ) -> str:
+        orig = self.origin(expr)
+        if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and len(expr.comparators) == 1:
+            pred = _CMP_PRED_MAP.get(type(expr.ops[0]))
+            if pred is None:
+                raise UnsupportedConstructError(f"不支持的比较运算符: {type(expr.ops[0]).__name__}", orig)
+            lhs = self.lower_expr(expr.left, out, idx_vars, scalar_env)
+            rhs = self.lower_expr(expr.comparators[0], out, idx_vars, scalar_env)
+            t = self.temp()
+            out.append(CmpOp(t, pred, lhs, rhs, orig))
+            return t
+        if isinstance(expr, ast.Name) and expr.id in scalar_env:
+            return scalar_env[expr.id]
+        raise UnsupportedConstructError(f"不支持的数据条件表达式: {ast.dump(expr)}", orig)
+
+    def lower_expr(
+        self,
+        expr: ast.AST,
+        out: List[Stmt],
+        idx_vars: Set[str],
+        scalar_env: Dict[str, str],
+    ) -> str:
         orig = self.origin(expr)
         if isinstance(expr, ast.Constant) and isinstance(expr.value, int):
             t = self.temp()
@@ -72,23 +144,43 @@ class _TirLowering:
                 t = self.temp()
                 out.append(ConstOp(t, -int(expr.operand.value), 32, orig))
                 return t
+        if isinstance(expr, ast.Name):
+            if expr.id in scalar_env:
+                return scalar_env[expr.id]
+            raise UnsupportedConstructError(f"未定义的标量变量: {expr.id}", orig)
         if isinstance(expr, ast.Subscript):
-            buf, r, c = self.parse_subscript_indices(expr)
+            buf, r, c = self.parse_subscript_indices(expr, idx_vars)
             t = self.temp()
             out.append(LoadOp(t, buf, r, c, orig))
             return t
+        if isinstance(expr, ast.IfExp):
+            cond_tmp = self.lower_cond_expr(expr.test, out, idx_vars, scalar_env)
+            t_val = self.lower_expr(expr.body, out, idx_vars, scalar_env)
+            f_val = self.lower_expr(expr.orelse, out, idx_vars, scalar_env)
+            t = self.temp()
+            out.append(SelectOp(t, cond_tmp, t_val, f_val, orig))
+            return t
+        if isinstance(expr, ast.Compare):
+            return self.lower_cond_expr(expr, out, idx_vars, scalar_env)
         if isinstance(expr, ast.Call):
             if isinstance(expr.func, ast.Attribute) and expr.func.attr in ("min", "max", "lshr") and len(expr.args) == 2:
-                lhs = self.lower_expr(expr.args[0], out)
-                rhs = self.lower_expr(expr.args[1], out)
+                lhs = self.lower_expr(expr.args[0], out, idx_vars, scalar_env)
+                rhs = self.lower_expr(expr.args[1], out, idx_vars, scalar_env)
                 op_map = {"min": "bv_smin", "max": "bv_smax", "lshr": "bv_lshr"}
                 t = self.temp()
                 out.append(BinOp(t, op_map[expr.func.attr], lhs, rhs, orig))
                 return t
+            if isinstance(expr.func, ast.Attribute) and expr.func.attr == "select" and len(expr.args) == 3:
+                cond_tmp = self.lower_cond_expr(expr.args[0], out, idx_vars, scalar_env)
+                t_val = self.lower_expr(expr.args[1], out, idx_vars, scalar_env)
+                f_val = self.lower_expr(expr.args[2], out, idx_vars, scalar_env)
+                t = self.temp()
+                out.append(SelectOp(t, cond_tmp, t_val, f_val, orig))
+                return t
             raise UnsupportedConstructError(f"不支持的表达式调用: {ast.dump(expr)}", orig)
         if isinstance(expr, ast.BinOp):
-            lhs = self.lower_expr(expr.left, out)
-            rhs = self.lower_expr(expr.right, out)
+            lhs = self.lower_expr(expr.left, out, idx_vars, scalar_env)
+            rhs = self.lower_expr(expr.right, out, idx_vars, scalar_env)
             op_table = {
                 ast.Add: "bv_add",
                 ast.Sub: "bv_sub",
@@ -107,7 +199,13 @@ class _TirLowering:
             return t
         raise UnsupportedConstructError(f"不支持的表达式节点: {type(expr).__name__}", orig)
 
-    def lower_stmts(self, stmts: List[ast.stmt], buffers: List[BufferDecl]) -> List[Stmt]:
+    def lower_stmts(
+        self,
+        stmts: List[ast.stmt],
+        buffers: List[BufferDecl],
+        idx_vars: Set[str],
+        scalar_env: Dict[str, str],
+    ) -> List[Stmt]:
         out: List[Stmt] = []
         for s in stmts:
             orig = self.origin(s)
@@ -115,18 +213,31 @@ class _TirLowering:
                 if len(s.targets) != 1:
                     raise UnsupportedConstructError("不支持多重赋值", orig)
                 target = s.targets[0]
-                if isinstance(target, ast.Name) and isinstance(s.value, ast.Call):
-                    if isinstance(s.value.func, ast.Attribute) and s.value.func.attr == "alloc_buffer":
+                if isinstance(target, ast.Name):
+                    if isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Attribute) and s.value.func.attr == "alloc_buffer":
                         shape, bits = self._parse_buffer_spec(s.value, orig)
                         buffers.append(BufferDecl(target.id, shape, bits, is_local=True))
                         continue
-                    raise UnsupportedConstructError("不支持的函数调用赋值", orig)
+                    val_tmp = self.lower_expr(s.value, out, idx_vars, scalar_env)
+                    scalar_env[target.id] = val_tmp
+                    continue
                 if isinstance(target, ast.Subscript):
-                    buf, r, c = self.parse_subscript_indices(target)
-                    val_tmp = self.lower_expr(s.value, out)
+                    buf, r, c = self.parse_subscript_indices(target, idx_vars)
+                    val_tmp = self.lower_expr(s.value, out, idx_vars, scalar_env)
                     out.append(StoreOp(buf, r, c, val_tmp, orig))
                     continue
                 raise UnsupportedConstructError(f"不支持的赋值目标: {type(target).__name__}", orig)
+            elif isinstance(s, ast.If):
+                idx_cond = self.try_parse_idx_cond(s.test, idx_vars)
+                if idx_cond is not None:
+                    then_body = tuple(self.lower_stmts(s.body, buffers, set(idx_vars), dict(scalar_env)))
+                    else_body = tuple(self.lower_stmts(s.orelse, buffers, set(idx_vars), dict(scalar_env)))
+                    out.append(IfOp(idx_cond, None, then_body, else_body, orig))
+                else:
+                    cond_tmp = self.lower_cond_expr(s.test, out, idx_vars, scalar_env)
+                    then_body = tuple(self.lower_stmts(s.body, buffers, set(idx_vars), dict(scalar_env)))
+                    else_body = tuple(self.lower_stmts(s.orelse, buffers, set(idx_vars), dict(scalar_env)))
+                    out.append(IfOp(None, cond_tmp, then_body, else_body, orig))
             elif isinstance(s, ast.For):
                 if not isinstance(s.target, ast.Name):
                     raise UnsupportedConstructError("循环变量必须为单个标识符", orig)
@@ -134,14 +245,20 @@ class _TirLowering:
                     raise UnsupportedConstructError("仅支持 range(...) 静态循环", orig)
                 args = s.iter.args
                 if len(args) == 1:
-                    start, stop, step = IdxConst(0), self.parse_index(args[0]), IdxConst(1)
+                    start, stop, step = IdxConst(0), self.parse_index(args[0], idx_vars), IdxConst(1)
                 elif len(args) == 2:
-                    start, stop, step = self.parse_index(args[0]), self.parse_index(args[1]), IdxConst(1)
+                    start, stop, step = self.parse_index(args[0], idx_vars), self.parse_index(args[1], idx_vars), IdxConst(1)
                 elif len(args) == 3:
-                    start, stop, step = self.parse_index(args[0]), self.parse_index(args[1]), self.parse_index(args[2])
+                    start, stop, step = (
+                        self.parse_index(args[0], idx_vars),
+                        self.parse_index(args[1], idx_vars),
+                        self.parse_index(args[2], idx_vars),
+                    )
                 else:
                     raise UnsupportedConstructError("range 参数数量非法", orig)
-                body = tuple(self.lower_stmts(s.body, buffers))
+                child_idx = set(idx_vars)
+                child_idx.add(s.target.id)
+                body = tuple(self.lower_stmts(s.body, buffers, child_idx, dict(scalar_env)))
                 out.append(ForOp(s.target.id, start, stop, step, body, orig))
             elif isinstance(s, ast.Expr) and isinstance(s.value, ast.Call):
                 func = s.value.func
@@ -198,5 +315,5 @@ def parse_tir(path: Path) -> Program:
             raise UnsupportedConstructError(f"参数 {arg.arg} 缺少 T.Buffer 注解", orig)
         shape, bits = lower._parse_buffer_spec(ann, orig)
         buffers.append(BufferDecl(arg.arg, shape, bits, is_local=False))
-    body = lower.lower_stmts(fn.body, buffers)
+    body = lower.lower_stmts(fn.body, buffers, set(), {})
     return Program(name=fn.name, source_file=path.name, buffers=buffers, body=body)

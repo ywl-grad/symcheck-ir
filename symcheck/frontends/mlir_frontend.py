@@ -1,8 +1,8 @@
-"""MLIR 前端：使用 xDSL 解析标准 MLIR（func/scf/memref/arith）及协议原语，并提取源码行号。"""
+"""MLIR 前端：使用 xDSL 解析标准 MLIR（func/scf/memref/arith，含 cmpi/select/scf.if）及协议原语，并提取源码行号。"""
 
 from __future__ import annotations
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from xdsl.context import Context
 from xdsl.dialects import arith, builtin, func, memref, scf
@@ -13,16 +13,22 @@ from symcheck.core.errors import Origin, UnsupportedConstructError
 from symcheck.core.ir import (
     BinOp,
     BufferDecl,
+    CmpOp,
     ConstOp,
     DeallocOp,
     ForOp,
     IdxBinOp,
+    IdxCmp,
+    IdxCond,
     IdxConst,
+    IdxLogicOp,
     IdxVar,
+    IfOp,
     IndexExpr,
     LoadOp,
     Program,
     ProtocolOp,
+    SelectOp,
     Stmt,
     StoreOp,
 )
@@ -71,6 +77,34 @@ _ARITH_BV_MAP = {
     "arith.maxsi": "bv_smax",
 }
 
+_CMPI_PRED_ENUM = {
+    0: "eq",
+    1: "ne",
+    2: "slt",
+    3: "sle",
+    4: "sgt",
+    5: "sge",
+    6: "ult",
+    7: "ule",
+    8: "ugt",
+    9: "uge",
+}
+
+
+def _extract_cmpi_pred(op, orig: Origin) -> str:
+    pred_attr = getattr(op, "predicate", None)
+    if pred_attr is None:
+        pred_attr = op.properties.get("predicate")
+    if pred_attr is None:
+        pred_attr = op.attributes.get("predicate")
+    if isinstance(pred_attr, IntegerAttr):
+        code = int(pred_attr.value.data)
+        if code in _CMPI_PRED_ENUM:
+            return _CMPI_PRED_ENUM[code]
+    if hasattr(pred_attr, "data") and str(pred_attr.data) in _CMPI_PRED_ENUM.values():
+        return str(pred_attr.data)
+    raise UnsupportedConstructError(f"不支持的 arith.cmpi 谓词: {pred_attr}", orig)
+
 
 class _MlirLowering:
     def __init__(self, filename: str, lines: List[str]) -> None:
@@ -103,15 +137,26 @@ class _MlirLowering:
         block,
         idx_map: Dict[object, IndexExpr],
         val_map: Dict[object, str],
-    ) -> List[Stmt]:
+        idx_cond_map: Optional[Dict[object, IdxCond]] = None,
+    ) -> Tuple[List[Stmt], Optional[str]]:
+        if idx_cond_map is None:
+            idx_cond_map = {}
         out: List[Stmt] = []
+        yield_val: Optional[str] = None
         for op in block.ops:
             if op.name == "builtin.unregistered":
                 op_name_attr = getattr(op, "op_name", None) or op.properties.get("op_name") or op.attributes.get("op_name")
                 name = op_name_attr.data if op_name_attr is not None and hasattr(op_name_attr, "data") else op.name
             else:
                 name = op.name
-            if name in ("func.return", "scf.yield"):
+            if name == "func.return":
+                continue
+            if name == "scf.yield":
+                if len(op.operands) == 1:
+                    yield_val = val_map[op.operands[0]]
+                elif len(op.operands) > 1:
+                    orig = self.tracker.locate("scf.yield")
+                    raise UnsupportedConstructError("暂不支持多返回值 scf.yield", orig)
                 continue
             if name == "arith.constant":
                 orig = self.tracker.locate("arith.constant")
@@ -132,6 +177,29 @@ class _MlirLowering:
                     out.append(ConstOp(t, val, 32, orig))
                 else:
                     raise UnsupportedConstructError(f"不支持的常量类型: {res.type}", orig)
+            elif name == "arith.cmpi":
+                orig = self.tracker.locate("arith.cmpi")
+                pred = _extract_cmpi_pred(op, orig)
+                lhs_op, rhs_op = op.operands[0], op.operands[1]
+                res = op.results[0]
+                if isinstance(lhs_op.type, IndexType):
+                    idx_cond_map[res] = IdxCmp(pred, idx_map[lhs_op], idx_map[rhs_op])
+                elif isinstance(lhs_op.type, IntegerType) and lhs_op.type.width.data == 32:
+                    t = self.temp()
+                    val_map[res] = t
+                    out.append(CmpOp(t, pred, val_map[lhs_op], val_map[rhs_op], orig))
+                else:
+                    raise UnsupportedConstructError(f"不支持的 arith.cmpi 操作数类型: {lhs_op.type}", orig)
+            elif name == "arith.select":
+                orig = self.tracker.locate("arith.select")
+                cond_op, true_op, false_op = op.operands[0], op.operands[1], op.operands[2]
+                res = op.results[0]
+                if isinstance(res.type, IntegerType) and res.type.width.data == 32:
+                    t = self.temp()
+                    val_map[res] = t
+                    out.append(SelectOp(t, val_map[cond_op], val_map[true_op], val_map[false_op], orig))
+                else:
+                    raise UnsupportedConstructError(f"不支持的 arith.select 类型: {res.type}", orig)
             elif name in _ARITH_BV_MAP:
                 orig = self.tracker.locate(name)
                 res = op.results[0]
@@ -139,6 +207,14 @@ class _MlirLowering:
                 if isinstance(res.type, IndexType) and name in ("arith.addi", "arith.subi", "arith.muli"):
                     op_kind = {"arith.addi": "add", "arith.subi": "sub", "arith.muli": "mul"}[name]
                     idx_map[res] = IdxBinOp(op_kind, idx_map[lhs_op], idx_map[rhs_op])
+                elif isinstance(res.type, IntegerType) and res.type.width.data == 1 and name in ("arith.andi", "arith.ori"):
+                    if lhs_op in idx_cond_map and rhs_op in idx_cond_map:
+                        logic_op = "and" if name == "arith.andi" else "or"
+                        idx_cond_map[res] = IdxLogicOp(logic_op, idx_cond_map[lhs_op], idx_cond_map[rhs_op])
+                    else:
+                        t = self.temp()
+                        val_map[res] = t
+                        out.append(BinOp(t, _ARITH_BV_MAP[name], val_map[lhs_op], val_map[rhs_op], orig))
                 elif isinstance(res.type, IntegerType) and res.type.width.data == 32:
                     t = self.temp()
                     val_map[res] = t
@@ -173,6 +249,55 @@ class _MlirLowering:
                 if len(indices) != 2:
                     raise UnsupportedConstructError("仅支持二维 memref.store", orig)
                 out.append(StoreOp(self.buf_names[mem], idx_map[indices[0]], idx_map[indices[1]], val_map[val_ssa], orig))
+            elif name == "scf.if":
+                orig = self.tracker.locate("scf.if")
+                cond_ssa = op.operands[0]
+                if len(op.results) > 1:
+                    raise UnsupportedConstructError("暂不支持多返回值 scf.if", orig)
+                then_stmts, then_yield = self.lower_block(
+                    op.regions[0].block, dict(idx_map), dict(val_map), dict(idx_cond_map)
+                )
+                else_stmts: List[Stmt] = []
+                else_yield: Optional[str] = None
+                if len(op.regions) > 1 and len(op.regions[1].blocks) > 0:
+                    else_stmts, else_yield = self.lower_block(
+                        op.regions[1].block, dict(idx_map), dict(val_map), dict(idx_cond_map)
+                    )
+                res_tmp: Optional[str] = None
+                if len(op.results) == 1:
+                    res = op.results[0]
+                    if not (isinstance(res.type, IntegerType) and res.type.width.data == 32):
+                        raise UnsupportedConstructError(f"不支持的 scf.if 返回类型: {res.type}", orig)
+                    res_tmp = self.temp()
+                    val_map[res] = res_tmp
+                if cond_ssa in idx_cond_map:
+                    out.append(
+                        IfOp(
+                            cond_idx=idx_cond_map[cond_ssa],
+                            cond_val=None,
+                            then_body=tuple(then_stmts),
+                            else_body=tuple(else_stmts),
+                            origin=orig,
+                            result=res_tmp,
+                            then_yield=then_yield,
+                            else_yield=else_yield,
+                        )
+                    )
+                elif cond_ssa in val_map:
+                    out.append(
+                        IfOp(
+                            cond_idx=None,
+                            cond_val=val_map[cond_ssa],
+                            then_body=tuple(then_stmts),
+                            else_body=tuple(else_stmts),
+                            origin=orig,
+                            result=res_tmp,
+                            then_yield=then_yield,
+                            else_yield=else_yield,
+                        )
+                    )
+                else:
+                    raise UnsupportedConstructError("scf.if 条件来自未建模的 SSA 值", orig)
             elif name == "scf.for":
                 orig = self.tracker.locate("scf.for")
                 lb, ub, step = op.operands[0], op.operands[1], op.operands[2]
@@ -184,16 +309,15 @@ class _MlirLowering:
                 self._counter += 1
                 child_idx = dict(idx_map)
                 child_idx[iv_ssa] = IdxVar(iv_name)
-                child_val = dict(val_map)
-                body_stmts = tuple(self.lower_block(body_block, child_idx, child_val))
-                out.append(ForOp(iv_name, idx_map[lb], idx_map[ub], idx_map[step], body_stmts, orig))
+                body_stmts, _ = self.lower_block(body_block, child_idx, dict(val_map), dict(idx_cond_map))
+                out.append(ForOp(iv_name, idx_map[lb], idx_map[ub], idx_map[step], tuple(body_stmts), orig))
             elif name in ("accel.config", "accel.compute", "accel.release"):
                 orig = self.tracker.locate(name)
                 out.append(ProtocolOp(name.split(".")[1], orig))
             else:
                 orig = self.tracker.locate(name)
                 raise UnsupportedConstructError(f"未建模的 MLIR 算子: {name}", orig)
-        return out
+        return out, yield_val
 
 
 def parse_mlir(path: Path) -> Program:
@@ -219,5 +343,5 @@ def parse_mlir(path: Path) -> Program:
         lower.buffers.append(BufferDecl(bname, shape, bits, is_local=False))
         lower.buf_names[arg] = bname
 
-    body = lower.lower_block(entry, {}, {})
+    body, _ = lower.lower_block(entry, {}, {}, {})
     return Program(name=fn_name, source_file=path.name, buffers=lower.buffers, body=body)

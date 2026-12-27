@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from dataclasses import dataclass, field
-from typing import List, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 from .errors import Origin
 
@@ -36,6 +36,23 @@ class IdxBinOp:
 IndexExpr = Union[IdxConst, IdxVar, IdxBinOp]
 
 
+@dataclass(frozen=True)
+class IdxCmp:
+    pred: str  # "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"
+    lhs: IndexExpr
+    rhs: IndexExpr
+
+
+@dataclass(frozen=True)
+class IdxLogicOp:
+    op: str  # "and", "or"
+    lhs: IdxCond
+    rhs: IdxCond
+
+
+IdxCond = Union[IdxCmp, IdxLogicOp]
+
+
 def eval_index(expr: IndexExpr, env: dict[str, int]) -> int:
     if isinstance(expr, IdxConst):
         return expr.value
@@ -53,6 +70,30 @@ def eval_index(expr: IndexExpr, env: dict[str, int]) -> int:
         if expr.op == "mul":
             return l * r
     raise ValueError(f"未知索引表达式: {expr}")
+
+
+def eval_index_cond(cond: IdxCond, env: dict[str, int]) -> bool:
+    if isinstance(cond, IdxLogicOp):
+        if cond.op == "and":
+            return eval_index_cond(cond.lhs, env) and eval_index_cond(cond.rhs, env)
+        if cond.op == "or":
+            return eval_index_cond(cond.lhs, env) or eval_index_cond(cond.rhs, env)
+        raise ValueError(f"未知索引逻辑运算: {cond.op}")
+    l = eval_index(cond.lhs, env)
+    r = eval_index(cond.rhs, env)
+    if cond.pred == "eq":
+        return l == r
+    if cond.pred == "ne":
+        return l != r
+    if cond.pred in ("slt", "ult"):
+        return l < r
+    if cond.pred in ("sle", "ule"):
+        return l <= r
+    if cond.pred in ("sgt", "ugt"):
+        return l > r
+    if cond.pred in ("sge", "uge"):
+        return l >= r
+    raise ValueError(f"未知索引比较谓词: {cond.pred}")
 
 
 # 数据操作与生命周期语句
@@ -99,9 +140,39 @@ class BinOp:
 
 
 @dataclass(frozen=True)
+class CmpOp:
+    result: str
+    pred: str  # "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"
+    lhs: str
+    rhs: str
+    origin: Origin
+
+
+@dataclass(frozen=True)
+class SelectOp:
+    result: str
+    cond: str
+    true_val: str
+    false_val: str
+    origin: Origin
+
+
+@dataclass(frozen=True)
 class ProtocolOp:
     action: str  # "config", "compute", "release"
     origin: Origin
+
+
+@dataclass(frozen=True)
+class IfOp:
+    cond_idx: Optional[IdxCond]
+    cond_val: Optional[str]
+    then_body: Tuple[Stmt, ...]
+    else_body: Tuple[Stmt, ...]
+    origin: Origin
+    result: Optional[str] = None
+    then_yield: Optional[str] = None
+    else_yield: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -114,7 +185,18 @@ class ForOp:
     origin: Origin
 
 
-Stmt = Union[ConstOp, LoadOp, StoreOp, DeallocOp, BinOp, ProtocolOp, ForOp]
+Stmt = Union[
+    ConstOp,
+    LoadOp,
+    StoreOp,
+    DeallocOp,
+    BinOp,
+    CmpOp,
+    SelectOp,
+    ProtocolOp,
+    IfOp,
+    ForOp,
+]
 
 
 @dataclass

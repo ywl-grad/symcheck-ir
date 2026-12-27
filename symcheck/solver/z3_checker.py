@@ -1,10 +1,10 @@
-"""按需位精确 SMT 等价性校验器（结构快速路径 + Z3 QF_BV + 最小反例与 DAG 中间求值链定位）。"""
+"""按需位精确 SMT 等价性校验器（三级快速路径 + Z3 QF_BV + 最小反例与 DAG 中间求值链定位）。"""
 
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import time
-from typing import Dict, Optional
+from typing import Dict, Optional, Union
 
 import z3
 
@@ -25,8 +25,11 @@ class CheckReport:
     detail: str
     total_cells: int = 0
     fast_path_hits: int = 0
+    structural_hits: int = 0
+    canonical_hits: int = 0
     z3_calls: int = 0
     dag_nodes_c00: int = 0
+    fast_path_mode: str = "canonical"
     parse_ms: float = 0.0
     exec_ms: float = 0.0
     solve_ms: float = 0.0
@@ -39,7 +42,10 @@ class CheckReport:
             "status": self.status,
             "detail": self.detail,
             "total_cells": self.total_cells,
+            "fast_path_mode": self.fast_path_mode,
             "fast_path_hits": self.fast_path_hits,
+            "structural_hits": self.structural_hits,
+            "canonical_hits": self.canonical_hits,
             "z3_calls": self.z3_calls,
             "dag_nodes_c00": self.dag_nodes_c00,
             "parse_ms": round(self.parse_ms, 3),
@@ -51,8 +57,10 @@ class CheckReport:
         }
 
 
-def _translate_graph(graph: ExprGraph, sym_vars: Dict[str, z3.BitVecRef]) -> Dict[int, z3.BitVecRef]:
-    vals: Dict[int, z3.BitVecRef] = {}
+def _translate_graph(
+    graph: ExprGraph, sym_vars: Dict[str, z3.BitVecRef]
+) -> Dict[int, Union[z3.BitVecRef, z3.BoolRef]]:
+    vals: Dict[int, Union[z3.BitVecRef, z3.BoolRef]] = {}
     for node in graph.nodes:
         if node.op == "sym":
             slot = str(node.value)
@@ -60,7 +68,41 @@ def _translate_graph(graph: ExprGraph, sym_vars: Dict[str, z3.BitVecRef]) -> Dic
                 sym_vars[slot] = z3.BitVec(slot, node.bits)
             vals[node.id] = sym_vars[slot]
         elif node.op == "const":
-            vals[node.id] = z3.BitVecVal(int(node.value), node.bits)
+            if node.bits == 1:
+                vals[node.id] = z3.BoolVal(bool(node.value))
+            else:
+                vals[node.id] = z3.BitVecVal(int(node.value), node.bits)
+        elif node.op == "bv_ite":
+            cond = vals[node.operands[0]]
+            tv = vals[node.operands[1]]
+            fv = vals[node.operands[2]]
+            vals[node.id] = z3.If(cond, tv, fv)
+        elif node.op.startswith("cmp_"):
+            pred = node.op[4:]
+            lhs = vals[node.operands[0]]
+            rhs = vals[node.operands[1]]
+            if pred == "eq":
+                vals[node.id] = lhs == rhs
+            elif pred == "ne":
+                vals[node.id] = lhs != rhs
+            elif pred == "slt":
+                vals[node.id] = lhs < rhs
+            elif pred == "sle":
+                vals[node.id] = lhs <= rhs
+            elif pred == "sgt":
+                vals[node.id] = lhs > rhs
+            elif pred == "sge":
+                vals[node.id] = lhs >= rhs
+            elif pred == "ult":
+                vals[node.id] = z3.ULT(lhs, rhs)
+            elif pred == "ule":
+                vals[node.id] = z3.ULE(lhs, rhs)
+            elif pred == "ugt":
+                vals[node.id] = z3.UGT(lhs, rhs)
+            elif pred == "uge":
+                vals[node.id] = z3.UGE(lhs, rhs)
+            else:
+                raise ValueError(f"未知比较谓词: {pred}")
         else:
             lhs = vals[node.operands[0]]
             rhs = vals[node.operands[1]]
@@ -117,9 +159,27 @@ def check_equivalence(
     source_path: Path,
     target_path: Path,
     *,
-    use_fast_path: bool = True,
+    use_fast_path: Optional[bool] = None,
+    fast_path_mode: str = "canonical",
     timeout_ms: int = 5000,
 ) -> CheckReport:
+    """
+    执行跨 IR 翻译验证。
+    fast_path_mode 支持：
+      - "off": 关闭快速路径，全部调用 Z3
+      - "structural": 仅比对字面结构签名
+      - "canonical": 先比对字面结构签名，再比对 AC 规范化签名，仍不同则按需调用 Z3
+    """
+    if use_fast_path is False:
+        mode = "off"
+    elif use_fast_path is True and fast_path_mode == "off":
+        mode = "canonical"
+    else:
+        mode = fast_path_mode
+
+    if mode not in ("off", "structural", "canonical"):
+        raise ValueError(f"未知 fast_path_mode: {mode}")
+
     t0 = time.perf_counter()
 
     # 1. 双前端解析
@@ -131,6 +191,7 @@ def check_equivalence(
         return CheckReport(
             status="UNSUPPORTED",
             detail=exc.message,
+            fast_path_mode=mode,
             parse_ms=dt,
             total_ms=dt,
             location=str(exc.origin) if exc.origin else None,
@@ -142,6 +203,7 @@ def check_equivalence(
         return CheckReport(
             status="FAIL_SEMANTIC",
             detail=f"参数个数不匹配: 源 {len(src_prog.arg_buffers)} vs 目标 {len(tgt_prog.arg_buffers)}",
+            fast_path_mode=mode,
             parse_ms=(t1 - t0) * 1000,
             total_ms=dt,
         )
@@ -151,6 +213,7 @@ def check_equivalence(
             return CheckReport(
                 status="FAIL_SEMANTIC",
                 detail=f"参数 {idx} 形状或位宽不匹配: {sb.shape}/i{sb.bits} vs {tb.shape}/i{tb.bits}",
+                fast_path_mode=mode,
                 parse_ms=(t1 - t0) * 1000,
                 total_ms=dt,
             )
@@ -164,6 +227,7 @@ def check_equivalence(
         return CheckReport(
             status="FAIL_MEMORY",
             detail=f"[{exc.code}] {exc.message}",
+            fast_path_mode=mode,
             parse_ms=(t1 - t0) * 1000,
             exec_ms=(t2 - t1) * 1000,
             total_ms=(t2 - t0) * 1000,
@@ -174,6 +238,7 @@ def check_equivalence(
         return CheckReport(
             status="FAIL_PROTOCOL",
             detail=f"[{exc.code}] {exc.message}",
+            fast_path_mode=mode,
             parse_ms=(t1 - t0) * 1000,
             exec_ms=(t2 - t1) * 1000,
             total_ms=(t2 - t0) * 1000,
@@ -181,23 +246,29 @@ def check_equivalence(
         )
     t2 = time.perf_counter()
 
-    # 3. 两级按需等价性校验（Fast-Path 结构比对 -> Z3 QF_BV 求解）
+    # 3. 三级按需等价性校验（Structural Fast-Path -> AC Canonical Fast-Path -> Z3 QF_BV）
     cells = sorted(src_res.outputs.keys())
     dag_nodes_c00 = tgt_res.graph.count_subgraph_nodes(tgt_res.outputs[cells[0]]) if cells else 0
-    fast_hits = 0
+    structural_hits = 0
+    canonical_hits = 0
     z3_calls = 0
 
     sym_vars: Dict[str, z3.BitVecRef] = {}
-    src_z3_cache: Optional[Dict[int, z3.BitVecRef]] = None
-    tgt_z3_cache: Optional[Dict[int, z3.BitVecRef]] = None
+    src_z3_cache: Optional[Dict[int, Union[z3.BitVecRef, z3.BoolRef]]] = None
+    tgt_z3_cache: Optional[Dict[int, Union[z3.BitVecRef, z3.BoolRef]]] = None
 
     for cell in cells:
         s_node: ExprNode = src_res.outputs[cell]
         t_node: ExprNode = tgt_res.outputs[cell]
 
-        if use_fast_path and s_node.signature == t_node.signature:
-            fast_hits += 1
+        if mode in ("structural", "canonical") and s_node.signature == t_node.signature:
+            structural_hits += 1
             continue
+
+        if mode == "canonical":
+            if src_res.graph.canonical_signature(s_node) == tgt_res.graph.canonical_signature(t_node):
+                canonical_hits += 1
+                continue
 
         if src_z3_cache is None:
             src_z3_cache = _translate_graph(src_res.graph, sym_vars)
@@ -233,9 +304,12 @@ def check_equivalence(
                 status="FAIL_SEMANTIC",
                 detail=f"输出元素 C[{cell[0]},{cell[1]}] 不等价：期望 {exp_val}，实际 {act_val}",
                 total_cells=len(cells),
-                fast_path_hits=fast_hits,
+                fast_path_hits=structural_hits + canonical_hits,
+                structural_hits=structural_hits,
+                canonical_hits=canonical_hits,
                 z3_calls=z3_calls,
                 dag_nodes_c00=dag_nodes_c00,
+                fast_path_mode=mode,
                 parse_ms=(t1 - t0) * 1000,
                 exec_ms=(t2 - t1) * 1000,
                 solve_ms=(t3 - t2) * 1000,
@@ -261,9 +335,12 @@ def check_equivalence(
                 status="UNKNOWN",
                 detail=f"元素 C[{cell[0]},{cell[1]}] 求解超时或无法判定: {reason}",
                 total_cells=len(cells),
-                fast_path_hits=fast_hits,
+                fast_path_hits=structural_hits + canonical_hits,
+                structural_hits=structural_hits,
+                canonical_hits=canonical_hits,
                 z3_calls=z3_calls,
                 dag_nodes_c00=dag_nodes_c00,
+                fast_path_mode=mode,
                 parse_ms=(t1 - t0) * 1000,
                 exec_ms=(t2 - t1) * 1000,
                 solve_ms=(t3 - t2) * 1000,
@@ -271,13 +348,20 @@ def check_equivalence(
             )
 
     t3 = time.perf_counter()
+    total_fp = structural_hits + canonical_hits
     return CheckReport(
         status="PASS",
-        detail=f"全部 {len(cells)} 个输出元素等价且内存/协议安全（Fast-Path 命中 {fast_hits}，Z3 求解 {z3_calls}）",
+        detail=(
+            f"全部 {len(cells)} 个输出元素等价且内存/协议安全"
+            f"（Fast-Path 命中 {total_fp} [Struct={structural_hits}, Canon={canonical_hits}]，Z3 求解 {z3_calls}）"
+        ),
         total_cells=len(cells),
-        fast_path_hits=fast_hits,
+        fast_path_hits=total_fp,
+        structural_hits=structural_hits,
+        canonical_hits=canonical_hits,
         z3_calls=z3_calls,
         dag_nodes_c00=dag_nodes_c00,
+        fast_path_mode=mode,
         parse_ms=(t1 - t0) * 1000,
         exec_ms=(t2 - t1) * 1000,
         solve_ms=(t3 - t2) * 1000,
