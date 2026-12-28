@@ -17,7 +17,13 @@ def main() -> int:
         "--fast-path",
         choices=("off", "structural", "canonical"),
         default="canonical",
-        help="快速路径模式：off（全 Z3）/ structural（字面结构）/ canonical（AC 规范化，默认）",
+        help="快速路径模式：off（全 Z3）/ structural（字面结构）/ canonical（AC/C 规范化，默认）",
+    )
+    parser.add_argument(
+        "--fp-mode",
+        choices=("ieee", "bit_exact"),
+        default="ieee",
+        help="浮点等价性判定口径：ieee（+0.0==-0.0 且双 NaN 等价，默认）/ bit_exact（逐比特一致）",
     )
     parser.add_argument("--no-fast-path", action="store_true", help="关闭快速路径（等价于 --fast-path off）")
     parser.add_argument("--timeout", type=int, default=5000, help="Z3 单格求解超时（毫秒）")
@@ -29,6 +35,7 @@ def main() -> int:
         args.source,
         args.target,
         fast_path_mode=mode,
+        fp_mode=args.fp_mode,
         timeout_ms=args.timeout,
     )
 

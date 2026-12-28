@@ -73,7 +73,7 @@ def execute(program: Program) -> ExecutionResult:
         for stmt in stmts:
             steps += 1
             if isinstance(stmt, ConstOp):
-                val_env[stmt.result] = graph.const(stmt.value, stmt.bits, stmt.origin)
+                val_env[stmt.result] = graph.const(stmt.value, stmt.bits, stmt.origin, dtype=stmt.dtype)
             elif isinstance(stmt, LoadOp):
                 r = eval_index(stmt.row, idx_env)
                 c = eval_index(stmt.col, idx_env)
@@ -88,7 +88,7 @@ def execute(program: Program) -> ExecutionResult:
                 node = graph.binary(stmt.op, val_env[stmt.lhs], val_env[stmt.rhs], stmt.origin)
                 val_env[stmt.result] = node
             elif isinstance(stmt, CmpOp):
-                node = graph.cmp(stmt.pred, val_env[stmt.lhs], val_env[stmt.rhs], stmt.origin)
+                node = graph.cmp(stmt.pred, val_env[stmt.lhs], val_env[stmt.rhs], stmt.origin, is_float=stmt.is_float)
                 val_env[stmt.result] = node
             elif isinstance(stmt, SelectOp):
                 node = graph.ite(

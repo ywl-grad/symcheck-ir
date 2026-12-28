@@ -1,4 +1,4 @@
-"""TIR 前端：通过 Python AST 解析类 TileLang/TVM TIR 核函数（含条件分支、比较与选择）并转换为统一 IR。"""
+"""TIR 前端：通过 Python AST 解析类 TileLang/TVM TIR 核函数（支持 int32/float32、条件分支、比较与选择）。"""
 
 from __future__ import annotations
 import ast
@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from symcheck.core.errors import Origin, UnsupportedConstructError
+from symcheck.core.expr_graph import f32_to_bits
 from symcheck.core.ir import (
     BinOp,
     BufferDecl,
@@ -30,7 +31,7 @@ from symcheck.core.ir import (
 )
 
 
-_CMP_PRED_MAP = {
+_INT_CMP_PRED_MAP = {
     ast.Eq: "eq",
     ast.NotEq: "ne",
     ast.Lt: "slt",
@@ -39,22 +40,34 @@ _CMP_PRED_MAP = {
     ast.GtE: "sge",
 }
 
+_FP_CMP_PRED_MAP = {
+    ast.Eq: "oeq",
+    ast.NotEq: "one",
+    ast.Lt: "olt",
+    ast.LtE: "ole",
+    ast.Gt: "ogt",
+    ast.GtE: "oge",
+}
+
 
 class _TirLowering:
     def __init__(self, filename: str) -> None:
         self.filename = filename
         self._counter = 0
+        self.buf_dtypes: Dict[str, str] = {}
+        self.tmp_dtypes: Dict[str, str] = {}
 
-    def temp(self) -> str:
+    def temp(self, dtype: str = "i32") -> str:
         name = f"%t{self._counter}"
         self._counter += 1
+        self.tmp_dtypes[name] = dtype
         return name
 
     def origin(self, node: ast.AST) -> Origin:
         return Origin(self.filename, getattr(node, "lineno", 1))
 
     def parse_index(self, node: ast.AST, idx_vars: Set[str]) -> IndexExpr:
-        if isinstance(node, ast.Constant) and isinstance(node.value, int):
+        if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
             return IdxConst(node.value)
         if isinstance(node, ast.Name):
             if node.id in idx_vars:
@@ -87,7 +100,7 @@ class _TirLowering:
                 acc = IdxLogicOp(op_name, acc, nxt)
             return acc
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
-            pred = _CMP_PRED_MAP.get(type(node.ops[0]))
+            pred = _INT_CMP_PRED_MAP.get(type(node.ops[0]))
             if pred is None:
                 return None
             try:
@@ -115,13 +128,17 @@ class _TirLowering:
     ) -> str:
         orig = self.origin(expr)
         if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and len(expr.comparators) == 1:
-            pred = _CMP_PRED_MAP.get(type(expr.ops[0]))
+            lhs = self.lower_expr(expr.left, out, idx_vars, scalar_env)
+            l_dtype = self.tmp_dtypes.get(lhs, "i32")
+            rhs = self.lower_expr(expr.comparators[0], out, idx_vars, scalar_env, expected_dtype=l_dtype)
+            r_dtype = self.tmp_dtypes.get(rhs, "i32")
+            is_fp = l_dtype == "f32" or r_dtype == "f32"
+            pred_map = _FP_CMP_PRED_MAP if is_fp else _INT_CMP_PRED_MAP
+            pred = pred_map.get(type(expr.ops[0]))
             if pred is None:
                 raise UnsupportedConstructError(f"不支持的比较运算符: {type(expr.ops[0]).__name__}", orig)
-            lhs = self.lower_expr(expr.left, out, idx_vars, scalar_env)
-            rhs = self.lower_expr(expr.comparators[0], out, idx_vars, scalar_env)
-            t = self.temp()
-            out.append(CmpOp(t, pred, lhs, rhs, orig))
+            t = self.temp("i1")
+            out.append(CmpOp(t, pred, lhs, rhs, orig, is_float=is_fp))
             return t
         if isinstance(expr, ast.Name) and expr.id in scalar_env:
             return scalar_env[expr.id]
@@ -133,31 +150,52 @@ class _TirLowering:
         out: List[Stmt],
         idx_vars: Set[str],
         scalar_env: Dict[str, str],
+        expected_dtype: Optional[str] = None,
     ) -> str:
         orig = self.origin(expr)
-        if isinstance(expr, ast.Constant) and isinstance(expr.value, int):
-            t = self.temp()
-            out.append(ConstOp(t, int(expr.value), 32, orig))
-            return t
-        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub):
-            if isinstance(expr.operand, ast.Constant) and isinstance(expr.operand.value, int):
-                t = self.temp()
-                out.append(ConstOp(t, -int(expr.operand.value), 32, orig))
+        if isinstance(expr, ast.Constant):
+            if isinstance(expr.value, float):
+                t = self.temp("f32")
+                out.append(ConstOp(t, f32_to_bits(expr.value), 32, orig, dtype="f32"))
                 return t
+            if isinstance(expr.value, int) and not isinstance(expr.value, bool):
+                if expected_dtype == "f32":
+                    t = self.temp("f32")
+                    out.append(ConstOp(t, f32_to_bits(float(expr.value)), 32, orig, dtype="f32"))
+                    return t
+                t = self.temp("i32")
+                out.append(ConstOp(t, int(expr.value), 32, orig, dtype="i32"))
+                return t
+        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub):
+            if isinstance(expr.operand, ast.Constant):
+                if isinstance(expr.operand.value, float):
+                    t = self.temp("f32")
+                    out.append(ConstOp(t, f32_to_bits(-float(expr.operand.value)), 32, orig, dtype="f32"))
+                    return t
+                if isinstance(expr.operand.value, int) and not isinstance(expr.operand.value, bool):
+                    if expected_dtype == "f32":
+                        t = self.temp("f32")
+                        out.append(ConstOp(t, f32_to_bits(-float(expr.operand.value)), 32, orig, dtype="f32"))
+                        return t
+                    t = self.temp("i32")
+                    out.append(ConstOp(t, -int(expr.operand.value), 32, orig, dtype="i32"))
+                    return t
         if isinstance(expr, ast.Name):
             if expr.id in scalar_env:
                 return scalar_env[expr.id]
             raise UnsupportedConstructError(f"未定义的标量变量: {expr.id}", orig)
         if isinstance(expr, ast.Subscript):
             buf, r, c = self.parse_subscript_indices(expr, idx_vars)
-            t = self.temp()
+            dtype = self.buf_dtypes.get(buf, "i32")
+            t = self.temp(dtype)
             out.append(LoadOp(t, buf, r, c, orig))
             return t
         if isinstance(expr, ast.IfExp):
             cond_tmp = self.lower_cond_expr(expr.test, out, idx_vars, scalar_env)
-            t_val = self.lower_expr(expr.body, out, idx_vars, scalar_env)
-            f_val = self.lower_expr(expr.orelse, out, idx_vars, scalar_env)
-            t = self.temp()
+            t_val = self.lower_expr(expr.body, out, idx_vars, scalar_env, expected_dtype=expected_dtype)
+            branch_dtype = self.tmp_dtypes.get(t_val, expected_dtype or "i32")
+            f_val = self.lower_expr(expr.orelse, out, idx_vars, scalar_env, expected_dtype=branch_dtype)
+            t = self.temp(branch_dtype)
             out.append(SelectOp(t, cond_tmp, t_val, f_val, orig))
             return t
         if isinstance(expr, ast.Compare):
@@ -167,20 +205,35 @@ class _TirLowering:
                 lhs = self.lower_expr(expr.args[0], out, idx_vars, scalar_env)
                 rhs = self.lower_expr(expr.args[1], out, idx_vars, scalar_env)
                 op_map = {"min": "bv_smin", "max": "bv_smax", "lshr": "bv_lshr"}
-                t = self.temp()
+                t = self.temp("i32")
                 out.append(BinOp(t, op_map[expr.func.attr], lhs, rhs, orig))
                 return t
             if isinstance(expr.func, ast.Attribute) and expr.func.attr == "select" and len(expr.args) == 3:
                 cond_tmp = self.lower_cond_expr(expr.args[0], out, idx_vars, scalar_env)
-                t_val = self.lower_expr(expr.args[1], out, idx_vars, scalar_env)
-                f_val = self.lower_expr(expr.args[2], out, idx_vars, scalar_env)
-                t = self.temp()
+                t_val = self.lower_expr(expr.args[1], out, idx_vars, scalar_env, expected_dtype=expected_dtype)
+                branch_dtype = self.tmp_dtypes.get(t_val, expected_dtype or "i32")
+                f_val = self.lower_expr(expr.args[2], out, idx_vars, scalar_env, expected_dtype=branch_dtype)
+                t = self.temp(branch_dtype)
                 out.append(SelectOp(t, cond_tmp, t_val, f_val, orig))
                 return t
             raise UnsupportedConstructError(f"不支持的表达式调用: {ast.dump(expr)}", orig)
         if isinstance(expr, ast.BinOp):
-            lhs = self.lower_expr(expr.left, out, idx_vars, scalar_env)
-            rhs = self.lower_expr(expr.right, out, idx_vars, scalar_env)
+            lhs = self.lower_expr(expr.left, out, idx_vars, scalar_env, expected_dtype=expected_dtype)
+            l_dtype = self.tmp_dtypes.get(lhs, "i32")
+            rhs = self.lower_expr(expr.right, out, idx_vars, scalar_env, expected_dtype=l_dtype)
+            r_dtype = self.tmp_dtypes.get(rhs, "i32")
+            if l_dtype == "f32" or r_dtype == "f32":
+                fp_table = {
+                    ast.Add: "fp_add",
+                    ast.Sub: "fp_sub",
+                    ast.Mult: "fp_mul",
+                }
+                op = fp_table.get(type(expr.op))
+                if op is None:
+                    raise UnsupportedConstructError(f"不支持的浮点运算符: {type(expr.op).__name__}", orig)
+                t = self.temp("f32")
+                out.append(BinOp(t, op, lhs, rhs, orig))
+                return t
             op_table = {
                 ast.Add: "bv_add",
                 ast.Sub: "bv_sub",
@@ -194,7 +247,7 @@ class _TirLowering:
             op = op_table.get(type(expr.op))
             if op is None:
                 raise UnsupportedConstructError(f"不支持的算术运算符: {type(expr.op).__name__}", orig)
-            t = self.temp()
+            t = self.temp("i32")
             out.append(BinOp(t, op, lhs, rhs, orig))
             return t
         raise UnsupportedConstructError(f"不支持的表达式节点: {type(expr).__name__}", orig)
@@ -215,15 +268,17 @@ class _TirLowering:
                 target = s.targets[0]
                 if isinstance(target, ast.Name):
                     if isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Attribute) and s.value.func.attr == "alloc_buffer":
-                        shape, bits = self._parse_buffer_spec(s.value, orig)
-                        buffers.append(BufferDecl(target.id, shape, bits, is_local=True))
+                        shape, bits, dtype = self._parse_buffer_spec(s.value, orig)
+                        buffers.append(BufferDecl(target.id, shape, bits, dtype=dtype, is_local=True))
+                        self.buf_dtypes[target.id] = dtype
                         continue
                     val_tmp = self.lower_expr(s.value, out, idx_vars, scalar_env)
                     scalar_env[target.id] = val_tmp
                     continue
                 if isinstance(target, ast.Subscript):
                     buf, r, c = self.parse_subscript_indices(target, idx_vars)
-                    val_tmp = self.lower_expr(s.value, out, idx_vars, scalar_env)
+                    exp_dt = self.buf_dtypes.get(buf, "i32")
+                    val_tmp = self.lower_expr(s.value, out, idx_vars, scalar_env, expected_dtype=exp_dt)
                     out.append(StoreOp(buf, r, c, val_tmp, orig))
                     continue
                 raise UnsupportedConstructError(f"不支持的赋值目标: {type(target).__name__}", orig)
@@ -280,7 +335,7 @@ class _TirLowering:
                 raise UnsupportedConstructError(f"不支持的 TIR 语句: {type(s).__name__}", orig)
         return out
 
-    def _parse_buffer_spec(self, call: ast.Call, orig: Origin) -> Tuple[Tuple[int, int], int]:
+    def _parse_buffer_spec(self, call: ast.Call, orig: Origin) -> Tuple[Tuple[int, int], int, str]:
         if len(call.args) < 2:
             raise UnsupportedConstructError("T.Buffer 需要 shape 和 dtype 两个参数", orig)
         shape_node, dtype_node = call.args[0], call.args[1]
@@ -294,9 +349,11 @@ class _TirLowering:
         if not (isinstance(dtype_node, ast.Constant) and isinstance(dtype_node.value, str)):
             raise UnsupportedConstructError("dtype 必须为字符串常量", orig)
         dtype = dtype_node.value
-        if dtype != "int32":
-            raise UnsupportedConstructError(f"未建模的数据类型: {dtype}（当前仅支持 int32）", orig)
-        return (dims[0], dims[1]), 32
+        if dtype == "int32":
+            return (dims[0], dims[1]), 32, "i32"
+        if dtype == "float32":
+            return (dims[0], dims[1]), 32, "f32"
+        raise UnsupportedConstructError(f"未建模的数据类型: {dtype}（当前仅支持 int32 / float32）", orig)
 
 
 def parse_tir(path: Path) -> Program:
@@ -313,7 +370,8 @@ def parse_tir(path: Path) -> Program:
         ann = arg.annotation
         if not (isinstance(ann, ast.Call) and isinstance(ann.func, ast.Attribute) and ann.func.attr == "Buffer"):
             raise UnsupportedConstructError(f"参数 {arg.arg} 缺少 T.Buffer 注解", orig)
-        shape, bits = lower._parse_buffer_spec(ann, orig)
-        buffers.append(BufferDecl(arg.arg, shape, bits, is_local=False))
+        shape, bits, dtype = lower._parse_buffer_spec(ann, orig)
+        buffers.append(BufferDecl(arg.arg, shape, bits, dtype=dtype, is_local=False))
+        lower.buf_dtypes[arg.arg] = dtype
     body = lower.lower_stmts(fn.body, buffers, set(), {})
     return Program(name=fn.name, source_file=path.name, buffers=buffers, body=body)

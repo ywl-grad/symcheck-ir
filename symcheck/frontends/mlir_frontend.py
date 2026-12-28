@@ -1,4 +1,4 @@
-"""MLIR 前端：使用 xDSL 解析标准 MLIR（func/scf/memref/arith，含 cmpi/select/scf.if）及协议原语，并提取源码行号。"""
+"""MLIR 前端：使用 xDSL 解析标准 MLIR（含 i32/f32、cmpi/cmpf/select/scf.if）及协议原语，并提取源码行号。"""
 
 from __future__ import annotations
 from pathlib import Path
@@ -6,10 +6,11 @@ from typing import Dict, List, Optional, Tuple
 
 from xdsl.context import Context
 from xdsl.dialects import arith, builtin, func, memref, scf
-from xdsl.dialects.builtin import IndexType, IntegerAttr, IntegerType, MemRefType
+from xdsl.dialects.builtin import Float32Type, FloatAttr, IndexType, IntegerAttr, IntegerType, MemRefType
 from xdsl.parser import Parser
 
 from symcheck.core.errors import Origin, UnsupportedConstructError
+from symcheck.core.expr_graph import f32_to_bits
 from symcheck.core.ir import (
     BinOp,
     BufferDecl,
@@ -77,6 +78,12 @@ _ARITH_BV_MAP = {
     "arith.maxsi": "bv_smax",
 }
 
+_ARITH_FP_MAP = {
+    "arith.addf": "fp_add",
+    "arith.subf": "fp_sub",
+    "arith.mulf": "fp_mul",
+}
+
 _CMPI_PRED_ENUM = {
     0: "eq",
     1: "ne",
@@ -90,8 +97,17 @@ _CMPI_PRED_ENUM = {
     9: "uge",
 }
 
+_CMPF_PRED_ENUM = {
+    1: "oeq",
+    2: "ogt",
+    3: "oge",
+    4: "olt",
+    5: "ole",
+    6: "one",
+}
 
-def _extract_cmpi_pred(op, orig: Origin) -> str:
+
+def _extract_pred(op, enum_map: Dict[int, str], label: str, orig: Origin) -> str:
     pred_attr = getattr(op, "predicate", None)
     if pred_attr is None:
         pred_attr = op.properties.get("predicate")
@@ -99,11 +115,15 @@ def _extract_cmpi_pred(op, orig: Origin) -> str:
         pred_attr = op.attributes.get("predicate")
     if isinstance(pred_attr, IntegerAttr):
         code = int(pred_attr.value.data)
-        if code in _CMPI_PRED_ENUM:
-            return _CMPI_PRED_ENUM[code]
-    if hasattr(pred_attr, "data") and str(pred_attr.data) in _CMPI_PRED_ENUM.values():
+        if code in enum_map:
+            return enum_map[code]
+    if hasattr(pred_attr, "data") and str(pred_attr.data) in enum_map.values():
         return str(pred_attr.data)
-    raise UnsupportedConstructError(f"不支持的 arith.cmpi 谓词: {pred_attr}", orig)
+    raise UnsupportedConstructError(f"不支持的 {label} 谓词: {pred_attr}", orig)
+
+
+def _is_supported_scalar_type(typ) -> bool:
+    return (isinstance(typ, IntegerType) and typ.width.data == 32) or isinstance(typ, Float32Type)
 
 
 class _MlirLowering:
@@ -119,7 +139,7 @@ class _MlirLowering:
         self._counter += 1
         return name
 
-    def _parse_memref_type(self, typ, orig: Origin) -> Tuple[Tuple[int, int], int]:
+    def _parse_memref_type(self, typ, orig: Origin) -> Tuple[Tuple[int, int], int, str]:
         if not isinstance(typ, MemRefType):
             raise UnsupportedConstructError(f"不支持的参数类型: {typ}", orig)
         shape = tuple(typ.get_shape())
@@ -129,8 +149,10 @@ class _MlirLowering:
             raise UnsupportedConstructError(f"不支持动态维度 memref: {typ}", orig)
         elem = typ.element_type
         if isinstance(elem, IntegerType) and elem.width.data == 32:
-            return (int(shape[0]), int(shape[1])), 32
-        raise UnsupportedConstructError(f"未建模的元素类型: {elem}（当前仅支持 i32）", orig)
+            return (int(shape[0]), int(shape[1])), 32, "i32"
+        if isinstance(elem, Float32Type):
+            return (int(shape[0]), int(shape[1])), 32, "f32"
+        raise UnsupportedConstructError(f"未建模的元素类型: {elem}（当前仅支持 i32 / f32）", orig)
 
     def lower_block(
         self,
@@ -165,21 +187,27 @@ class _MlirLowering:
                     attr = op.properties.get("value")
                 if attr is None:
                     attr = op.attributes.get("value")
-                if not isinstance(attr, IntegerAttr):
-                    raise UnsupportedConstructError(f"不支持非常量整数: {attr}", orig)
-                val = int(attr.value.data)
                 res = op.results[0]
-                if isinstance(res.type, IndexType):
-                    idx_map[res] = IdxConst(val)
-                elif isinstance(res.type, IntegerType) and res.type.width.data == 32:
+                if isinstance(attr, IntegerAttr):
+                    val = int(attr.value.data)
+                    if isinstance(res.type, IndexType):
+                        idx_map[res] = IdxConst(val)
+                    elif isinstance(res.type, IntegerType) and res.type.width.data == 32:
+                        t = self.temp()
+                        val_map[res] = t
+                        out.append(ConstOp(t, val, 32, orig, dtype="i32"))
+                    else:
+                        raise UnsupportedConstructError(f"不支持的整型常量类型: {res.type}", orig)
+                elif isinstance(attr, FloatAttr) and isinstance(res.type, Float32Type):
+                    fval = float(attr.value.data)
                     t = self.temp()
                     val_map[res] = t
-                    out.append(ConstOp(t, val, 32, orig))
+                    out.append(ConstOp(t, f32_to_bits(fval), 32, orig, dtype="f32"))
                 else:
-                    raise UnsupportedConstructError(f"不支持的常量类型: {res.type}", orig)
+                    raise UnsupportedConstructError(f"不支持的常量类型或属性: {attr} / {res.type}", orig)
             elif name == "arith.cmpi":
                 orig = self.tracker.locate("arith.cmpi")
-                pred = _extract_cmpi_pred(op, orig)
+                pred = _extract_pred(op, _CMPI_PRED_ENUM, "arith.cmpi", orig)
                 lhs_op, rhs_op = op.operands[0], op.operands[1]
                 res = op.results[0]
                 if isinstance(lhs_op.type, IndexType):
@@ -187,19 +215,40 @@ class _MlirLowering:
                 elif isinstance(lhs_op.type, IntegerType) and lhs_op.type.width.data == 32:
                     t = self.temp()
                     val_map[res] = t
-                    out.append(CmpOp(t, pred, val_map[lhs_op], val_map[rhs_op], orig))
+                    out.append(CmpOp(t, pred, val_map[lhs_op], val_map[rhs_op], orig, is_float=False))
                 else:
                     raise UnsupportedConstructError(f"不支持的 arith.cmpi 操作数类型: {lhs_op.type}", orig)
+            elif name == "arith.cmpf":
+                orig = self.tracker.locate("arith.cmpf")
+                pred = _extract_pred(op, _CMPF_PRED_ENUM, "arith.cmpf", orig)
+                lhs_op, rhs_op = op.operands[0], op.operands[1]
+                res = op.results[0]
+                if isinstance(lhs_op.type, Float32Type):
+                    t = self.temp()
+                    val_map[res] = t
+                    out.append(CmpOp(t, pred, val_map[lhs_op], val_map[rhs_op], orig, is_float=True))
+                else:
+                    raise UnsupportedConstructError(f"不支持的 arith.cmpf 操作数类型: {lhs_op.type}", orig)
             elif name == "arith.select":
                 orig = self.tracker.locate("arith.select")
                 cond_op, true_op, false_op = op.operands[0], op.operands[1], op.operands[2]
                 res = op.results[0]
-                if isinstance(res.type, IntegerType) and res.type.width.data == 32:
+                if _is_supported_scalar_type(res.type):
                     t = self.temp()
                     val_map[res] = t
                     out.append(SelectOp(t, val_map[cond_op], val_map[true_op], val_map[false_op], orig))
                 else:
                     raise UnsupportedConstructError(f"不支持的 arith.select 类型: {res.type}", orig)
+            elif name in _ARITH_FP_MAP:
+                orig = self.tracker.locate(name)
+                res = op.results[0]
+                lhs_op, rhs_op = op.operands[0], op.operands[1]
+                if isinstance(res.type, Float32Type):
+                    t = self.temp()
+                    val_map[res] = t
+                    out.append(BinOp(t, _ARITH_FP_MAP[name], val_map[lhs_op], val_map[rhs_op], orig))
+                else:
+                    raise UnsupportedConstructError(f"不支持的浮点算术类型: {res.type}", orig)
             elif name in _ARITH_BV_MAP:
                 orig = self.tracker.locate(name)
                 res = op.results[0]
@@ -224,9 +273,9 @@ class _MlirLowering:
             elif name == "memref.alloc":
                 orig = self.tracker.locate("memref.alloc")
                 res = op.results[0]
-                shape, bits = self._parse_memref_type(res.type, orig)
+                shape, bits, dtype = self._parse_memref_type(res.type, orig)
                 bname = f"local_{len(self.buffers)}"
-                self.buffers.append(BufferDecl(bname, shape, bits, is_local=True))
+                self.buffers.append(BufferDecl(bname, shape, bits, dtype=dtype, is_local=True))
                 self.buf_names[res] = bname
             elif name == "memref.dealloc":
                 orig = self.tracker.locate("memref.dealloc")
@@ -266,7 +315,7 @@ class _MlirLowering:
                 res_tmp: Optional[str] = None
                 if len(op.results) == 1:
                     res = op.results[0]
-                    if not (isinstance(res.type, IntegerType) and res.type.width.data == 32):
+                    if not _is_supported_scalar_type(res.type):
                         raise UnsupportedConstructError(f"不支持的 scf.if 返回类型: {res.type}", orig)
                     res_tmp = self.temp()
                     val_map[res] = res_tmp
@@ -338,9 +387,9 @@ def parse_mlir(path: Path) -> Program:
     entry = fn.body.block
     orig_fn = lower.tracker.locate("func.func")
     for idx, arg in enumerate(entry.args):
-        shape, bits = lower._parse_memref_type(arg.type, orig_fn)
+        shape, bits, dtype = lower._parse_memref_type(arg.type, orig_fn)
         bname = f"arg{idx}"
-        lower.buffers.append(BufferDecl(bname, shape, bits, is_local=False))
+        lower.buffers.append(BufferDecl(bname, shape, bits, dtype=dtype, is_local=False))
         lower.buf_names[arg] = bname
 
     body, _ = lower.lower_block(entry, {}, {}, {})

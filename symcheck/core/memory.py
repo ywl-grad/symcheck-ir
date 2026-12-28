@@ -33,7 +33,7 @@ class SymbolicMemory:
                     cells[(r, c)] = None
                 else:
                     slot = f"arg{arg_index}[{r},{c}]"
-                    cells[(r, c)] = self.graph.sym(slot, decl.bits)
+                    cells[(r, c)] = self.graph.sym(slot, decl.bits, decl.dtype)
         self.buffers[decl.name] = BufferState(decl=decl, arg_index=arg_index, cells=cells)
 
     def dealloc(self, buf_name: str, origin: Origin) -> None:
@@ -83,10 +83,10 @@ class SymbolicMemory:
 
     def store(self, buf_name: str, row: int, col: int, value: ExprNode, origin: Origin) -> None:
         bstate = self._check_access(buf_name, row, col, origin)
-        if value.bits != bstate.decl.bits:
+        if value.bits != bstate.decl.bits or value.dtype != bstate.decl.dtype:
             raise MemoryViolationError(
                 "BITWIDTH_MISMATCH",
-                f"写回位宽不匹配：{buf_name} 为 i{bstate.decl.bits}，写入值为 i{value.bits}",
+                f"写回类型或位宽不匹配：{buf_name} 为 {bstate.decl.dtype}，写入值为 {value.dtype}",
                 origin,
             )
         bstate.cells[(row, col)] = value

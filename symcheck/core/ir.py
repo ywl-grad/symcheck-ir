@@ -12,6 +12,7 @@ class BufferDecl:
     name: str
     shape: Tuple[int, int]
     bits: int = 32
+    dtype: str = "i32"  # "i32" | "f32"
     is_local: bool = False  # True 表示局部未初始化分配（memref.alloc / T.alloc_buffer）
 
 
@@ -100,9 +101,10 @@ def eval_index_cond(cond: IdxCond, env: dict[str, int]) -> bool:
 @dataclass(frozen=True)
 class ConstOp:
     result: str
-    value: int
+    value: int  # 若 dtype == "f32"，存 32-bit IEEE-754 无符号比特串
     bits: int
     origin: Origin
+    dtype: str = "i32"
 
 
 @dataclass(frozen=True)
@@ -132,8 +134,8 @@ class DeallocOp:
 @dataclass(frozen=True)
 class BinOp:
     result: str
-    # 支持算术、位运算、移位与有符号极值
-    op: str  # "bv_add","bv_sub","bv_mul","bv_and","bv_or","bv_xor","bv_shl","bv_ashr","bv_lshr","bv_smin","bv_smax"
+    # 支持 11 种 32 位位向量算子 + 3 种 IEEE-754 f32 浮点算子（fp_add/fp_sub/fp_mul）
+    op: str
     lhs: str
     rhs: str
     origin: Origin
@@ -142,10 +144,11 @@ class BinOp:
 @dataclass(frozen=True)
 class CmpOp:
     result: str
-    pred: str  # "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"
+    pred: str  # 整型 eq/ne/slt/sle/sgt/sge/ult/ule/ugt/uge 或浮点 oeq/ogt/oge/olt/ole/one
     lhs: str
     rhs: str
     origin: Origin
+    is_float: bool = False
 
 
 @dataclass(frozen=True)
