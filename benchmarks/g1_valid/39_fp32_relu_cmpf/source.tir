@@ -1,0 +1,4 @@
+def fp_relu(A: T.Buffer((2, 2), "float32"), C: T.Buffer((2, 2), "float32")):
+    for i in range(2):
+        for j in range(2):
+            C[i, j] = A[i, j] if A[i, j] > 0.0 else 0.0

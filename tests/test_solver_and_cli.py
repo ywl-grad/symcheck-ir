@@ -54,9 +54,9 @@ def test_cli_json_output_and_exit_code():
     assert len(payload["counterexample"]["tgt_dag_trace"]) >= 1
 
 
-def test_all_36_benchmarks_match_expected():
+def test_all_41_benchmarks_match_expected():
     manifest = json.loads((ROOT / "benchmarks/manifest.json").read_text(encoding="utf-8"))
-    assert len(manifest) == 36
+    assert len(manifest) == 41
     for item in manifest:
         rep = check_equivalence(ROOT / item["source"], ROOT / item["target"], fast_path_mode="canonical")
         assert rep.status == item["expected"], f"{item['id']} expected {item['expected']}, got {rep.status}: {rep.detail}"

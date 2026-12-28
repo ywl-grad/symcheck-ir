@@ -17,7 +17,7 @@ def test_hash_consing_and_structural_signature():
     s1 = g.binary("bv_add", a1, b)
     s2 = g.binary("bv_add", a2, b)
     assert s1.id == s2.id
-    assert s1.signature == ("bv_add", 32, ("sym", 32, "arg0[0,0]"), ("sym", 32, "arg1[0,0]"))
+    assert s1.signature == ("bv_add", "i32", 32, ("sym", "i32", 32, "arg0[0,0]"), ("sym", "i32", 32, "arg1[0,0]"))
 
 
 def test_canonical_commutativity_and_associativity():
@@ -45,11 +45,11 @@ def test_canonical_identity_absorbing_and_constant_folding():
 
     # a * 0 == 0
     e_zero = g.binary("bv_mul", a, g.const(0))
-    assert g.canonical_signature(e_zero) == ("const", 32, 0)
+    assert g.canonical_signature(e_zero) == ("const", "i32", 32, 0)
 
     # a & 0 == 0, a | 0xFFFFFFFF == 0xFFFFFFFF
-    assert g.canonical_signature(g.binary("bv_and", a, g.const(0))) == ("const", 32, 0)
-    assert g.canonical_signature(g.binary("bv_or", a, g.const(-1))) == ("const", 32, 0xFFFFFFFF)
+    assert g.canonical_signature(g.binary("bv_and", a, g.const(0))) == ("const", "i32", 32, 0)
+    assert g.canonical_signature(g.binary("bv_or", a, g.const(-1))) == ("const", "i32", 32, 0xFFFFFFFF)
 
     # min(a, a) == a
     assert g.canonical_signature(g.binary("bv_smin", a, a)) == g.canonical_signature(a)

@@ -1,5 +1,5 @@
 module {
-  func.func @float_add(%arg0: memref<4x4xf32>, %arg1: memref<4x4xf32>, %arg2: memref<4x4xf32>) {
+  func.func @float64_add(%arg0: memref<4x4xf64>, %arg1: memref<4x4xf64>, %arg2: memref<4x4xf64>) {
     return
   }
 }

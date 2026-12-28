@@ -1,37 +1,42 @@
 id,group,description,expected,actual,match,total_cells,dag_nodes_c00,fast_path_hits,structural_hits,canonical_hits,z3_calls,parse_ms,exec_ms,solve_ms,total_ms,location,detail
-01_matadd_direct,g1_valid,4x4 矩阵加法直接降级,PASS,PASS,True,16,3,16,16,0,0,1.676,0.18,0.005,1.861,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=16, Canon=0]，Z3 求解 0）"
-02_matsub_direct,g1_valid,4x4 矩阵减法直接降级,PASS,PASS,True,16,3,16,16,0,0,0.987,0.134,0.004,1.125,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=16, Canon=0]，Z3 求解 0）"
-03_matadd_commute,g1_valid,4x4 矩阵加法交换律重排 (A+B -> B+A),PASS,PASS,True,16,3,16,0,16,0,0.879,0.174,0.06,1.113,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
-04_gemm_direct,g1_valid,4x4 GEMM 标准三重循环降级,PASS,PASS,True,16,17,16,16,0,0,1.21,0.489,0.006,1.704,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=16, Canon=0]，Z3 求解 0）"
-05_gemm_interchange,g1_valid,4x4 GEMM 循环重排 (ijk -> ikj) 与乘加交换,PASS,PASS,True,16,17,16,0,16,0,1.334,0.651,0.235,2.219,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
-06_gemm_tiled,g1_valid,4x4 GEMM 2x2 循环分块 (Loop Tiling),PASS,PASS,True,16,17,16,0,16,0,1.681,0.559,0.238,2.478,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
-07_ew_bitwise_shift,g1_valid,逐元素位运算与移位组合及交换等价,PASS,PASS,True,16,6,16,0,16,0,1.079,0.254,0.118,1.452,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
-08_ew_minmax,g1_valid,有符号极值算子 minsi/maxsi 交换等价,PASS,PASS,True,16,5,16,0,16,0,0.943,0.246,0.135,1.324,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
-09_gemm_non_aligned_6x5,g1_valid,非对齐矩形 GEMM 6x5x7 循环重排等价,PASS,PASS,True,30,29,30,0,30,0,1.305,1.304,0.702,3.311,,"全部 30 个输出元素等价且内存/协议安全（Fast-Path 命中 30 [Struct=0, Canon=30]，Z3 求解 0）"
-10_bug_add_to_sub,g2_semantic_bugs,算子误替换 (+ 误降级为 -),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,3,0,0,0,1,1.285,0.176,5.215,6.676,target.mlir:12,"输出元素 C[0,0] 不等价：期望 2，实际 -2"
-11_bug_gemm_transpose_b,g2_semantic_bugs,"GEMM B 矩阵转置错位 (B[k,j] -> B[j,k])",FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,17,0,0,0,1,1.844,0.426,49.719,51.988,target.mlir:18,"输出元素 C[0,0] 不等价：期望 0，实际 21"
-12_bug_gemm_missing_init,g2_semantic_bugs,GEMM 累加初始化漏清零,FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,17,0,0,0,1,1.528,0.481,3.062,5.071,target.mlir:17,"输出元素 C[0,0] 不等价：期望 0，实际 3"
-13_bug_loop_off_by_one,g2_semantic_bugs,循环边界 off-by-one (少算最后一列),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,3,3,3,0,1,0.981,0.127,3.354,4.462,target.mlir (未写回),"输出元素 C[0,3] 不等价：期望 6，实际 2"
-14_bug_output_transposed,g2_semantic_bugs,"输出索引写反 (C[i,j] -> C[j,i])",FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,3,1,1,0,1,1.185,0.134,3.297,4.616,target.mlir:12,"输出元素 C[0,1] 不等价：期望 4，实际 3"
-15_bug_wrong_scale_const,g2_semantic_bugs,常量折叠系数错误 (2*A+B 误为 3*A+B),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,5,0,0,0,1,1.04,0.173,2.439,3.652,target.mlir:13,"输出元素 C[0,0] 不等价：期望 6，实际 9"
-16_bug_gemm_k_truncated,g2_semantic_bugs,GEMM 归约维度 K 截断 (少累加最后一项),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,13,0,0,0,1,1.272,0.463,5.091,6.827,target.mlir:18,"输出元素 C[0,0] 不等价：期望 6，实际 0"
-17_bug_distributive_error,g2_semantic_bugs,代数重写错误 ((A+B)*2 误降级为 A*2+B),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,5,0,0,0,1,1.1,0.16,2.491,3.751,target.mlir:13,"输出元素 C[0,0] 不等价：期望 6，实际 3"
-18_bug_sub_operand_order,g2_semantic_bugs,减法操作数反序 (A-B 误降级为 B-A),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,3,0,0,0,1,0.984,0.132,3.153,4.269,target.mlir:12,"输出元素 C[0,0] 不等价：期望 3，实际 -3"
-19_mem_oob_read,g3_mem_protocol,"数组越界读取 (A[i, j+1] 超出列边界)",FAIL_MEMORY,FAIL_MEMORY,True,0,0,0,0,0,0,1.06,0.111,0.0,1.171,target.mlir:9,"[OUT_OF_BOUNDS] 越界访问 arg0[0, 4]（合法范围 0..3, 0..3）"
-20_mem_uninit_read,g3_mem_protocol,未初始化局部缓冲区读取 (memref.alloc),FAIL_MEMORY,FAIL_MEMORY,True,0,0,0,0,0,0,1.148,0.103,0.0,1.251,target.mlir:9,"[UNINITIALIZED_READ] 读取未初始化的局部缓冲区元素 local_3[0, 0]"
-21_mem_uaf_read,g3_mem_protocol,局部缓冲区释放后读取 (USE_AFTER_FREE),FAIL_MEMORY,FAIL_MEMORY,True,0,0,0,0,0,0,1.285,0.117,0.0,1.402,target.mlir:16,"[USE_AFTER_FREE] 释放后访问局部缓冲区 local_3[0, 0]（已于 target.mlir:13 释放）"
-22_proto_missing_release,g3_mem_protocol,硬件协议违规：缺少 accel.release 导致资源泄漏,FAIL_PROTOCOL,FAIL_PROTOCOL,True,0,0,0,0,0,0,1.118,0.171,0.0,1.289,target.mlir:6,[MISSING_RELEASE] 程序结束时硬件资源仍处于 CONFIGURED 状态，缺少 accel.release（配置于 target.mlir:6）
-23_proto_compute_no_config,g3_mem_protocol,硬件协议违规：未 config 即执行 accel.compute,FAIL_PROTOCOL,FAIL_PROTOCOL,True,0,0,0,0,0,0,1.178,0.105,0.0,1.283,target.mlir:8,[COMPUTE_WITHOUT_CONFIG] 在非法状态 UNINIT 下执行矩阵计算（必须先执行 accel.config）
-24_proto_double_config,g3_mem_protocol,硬件协议违规：重复执行 accel.config,FAIL_PROTOCOL,FAIL_PROTOCOL,True,0,0,0,0,0,0,4.805,0.126,0.0,4.931,target.mlir:7,[DOUBLE_CONFIG] 重复配置硬件资源（上次配置位于 target.mlir:6，尚未释放）
-25_unsup_linalg_matmul,g4_unsupported,未展开的高层算子 linalg.matmul,UNSUPPORTED,UNSUPPORTED,True,0,0,0,0,0,0,0.598,0.0,0.0,0.598,target.mlir:3,未建模的 MLIR 算子: linalg.matmul
-26_unsup_dynamic_shape,g4_unsupported,动态未知维度 memref<?x?xi32>,UNSUPPORTED,UNSUPPORTED,True,0,0,0,0,0,0,0.387,0.0,0.0,0.387,target.mlir:2,不支持动态维度 memref: memref<?x?xi32>
-27_unsup_float_type,g4_unsupported,未建模的浮点元素类型 f32,UNSUPPORTED,UNSUPPORTED,True,0,0,0,0,0,0,0.355,0.0,0.0,0.355,target.mlir:2,未建模的元素类型: f32（当前仅支持 i32）
-28_unsup_scf_while,g4_unsupported,未支持的动态控制流 scf.while,UNSUPPORTED,UNSUPPORTED,True,0,0,0,0,0,0,0.326,0.0,0.0,0.326,target.mlir:3,未建模的 MLIR 算子: scf.while
-29_ew_relu_select,g1_valid,ReLU 激活降级 (arith.cmpi sgt + arith.select),PASS,PASS,True,16,4,16,16,0,0,0.822,0.184,0.004,1.011,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=16, Canon=0]，Z3 求解 0）"
-30_ew_clamp_if,g1_valid,"嵌套 scf.if 数据条件分支截断 Clamp [0, 10]",PASS,PASS,True,16,7,16,16,0,0,1.142,0.522,0.005,1.669,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=16, Canon=0]，Z3 求解 0）"
-31_gemm_tiled_guarded_5x5,g1_valid,非对齐 5x5 GEMM 2x2 分块 + scf.if 尾块边界保护,PASS,PASS,True,25,21,25,25,0,0,2.319,1.131,0.009,3.459,,"全部 25 个输出元素等价且内存/协议安全（Fast-Path 命中 25 [Struct=25, Canon=0]，Z3 求解 0）"
-32_fused_gemm_relu,g1_valid,融合算子 Fused GEMM(ikj 重排+交换) + ReLU,PASS,PASS,True,16,19,16,0,16,0,1.582,0.533,0.523,2.638,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
-33_bug_relu_wrong_pred,g2_semantic_bugs,ReLU 比较谓词误降级 (sgt -> slt),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,4,0,0,0,1,0.808,0.135,2.895,3.839,target.mlir:12,"输出元素 C[0,0] 不等价：期望 1，实际 0"
-34_bug_tiled_guard_off_by_one,g2_semantic_bugs,非对齐分块尾块保护边界少 1 (< 5 误作 < 4),FAIL_SEMANTIC,FAIL_SEMANTIC,True,25,21,4,4,0,1,2.332,0.916,15.51,18.758,target.mlir:12,"输出元素 C[0,4] 不等价：期望 33，实际 0"
-35_bug_select_branch_swap,g2_semantic_bugs,arith.select 真假分支操作数写反,FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,4,0,0,0,1,0.988,0.142,2.149,3.279,target.mlir:12,"输出元素 C[0,0] 不等价：期望 3，实际 0"
-36_mem_guard_oob_le,g3_mem_protocol,非对齐分块边界保护误用 <= 5 导致尾块数组越界,FAIL_MEMORY,FAIL_MEMORY,True,0,0,0,0,0,0,2.545,0.711,0.0,3.256,target.mlir:30,"[OUT_OF_BOUNDS] 越界访问 arg2[0, 5]（合法范围 0..4, 0..4）"
+01_matadd_direct,g1_valid,4x4 矩阵加法直接降级,PASS,PASS,True,16,3,16,16,0,0,3.471,0.212,0.016,3.699,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=16, Canon=0]，Z3 求解 0）"
+02_matsub_direct,g1_valid,4x4 矩阵减法直接降级,PASS,PASS,True,16,3,16,16,0,0,1.552,0.174,0.015,1.741,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=16, Canon=0]，Z3 求解 0）"
+03_matadd_commute,g1_valid,4x4 矩阵加法交换律重排 (A+B -> B+A),PASS,PASS,True,16,3,16,0,16,0,1.273,0.225,0.081,1.579,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
+04_gemm_direct,g1_valid,4x4 GEMM 标准三重循环降级,PASS,PASS,True,16,17,16,16,0,0,1.923,0.583,0.027,2.534,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=16, Canon=0]，Z3 求解 0）"
+05_gemm_interchange,g1_valid,4x4 GEMM 循环重排 (ijk -> ikj) 与乘加交换,PASS,PASS,True,16,17,16,0,16,0,1.468,0.756,0.289,2.514,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
+06_gemm_tiled,g1_valid,4x4 GEMM 2x2 循环分块 (Loop Tiling),PASS,PASS,True,16,17,16,0,16,0,1.634,0.615,0.282,2.531,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
+07_ew_bitwise_shift,g1_valid,逐元素位运算与移位组合及交换等价,PASS,PASS,True,16,6,16,0,16,0,1.121,0.293,0.141,1.555,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
+08_ew_minmax,g1_valid,有符号极值算子 minsi/maxsi 交换等价,PASS,PASS,True,16,5,16,0,16,0,0.985,0.279,0.16,1.424,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
+09_gemm_non_aligned_6x5,g1_valid,非对齐矩形 GEMM 6x5x7 循环重排等价,PASS,PASS,True,30,29,30,0,30,0,2.766,1.557,0.904,5.228,,"全部 30 个输出元素等价且内存/协议安全（Fast-Path 命中 30 [Struct=0, Canon=30]，Z3 求解 0）"
+10_bug_add_to_sub,g2_semantic_bugs,算子误替换 (+ 误降级为 -),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,3,0,0,0,1,1.252,0.194,22.243,23.689,target.mlir:12,"输出元素 C[0,0] 不等价：期望 2，实际 -2"
+11_bug_gemm_transpose_b,g2_semantic_bugs,"GEMM B 矩阵转置错位 (B[k,j] -> B[j,k])",FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,17,0,0,0,1,2.605,0.645,138.099,141.348,target.mlir:18,"输出元素 C[0,0] 不等价：期望 0，实际 21"
+12_bug_gemm_missing_init,g2_semantic_bugs,GEMM 累加初始化漏清零,FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,17,0,0,0,1,4.5,1.412,12.347,18.259,target.mlir:17,"输出元素 C[0,0] 不等价：期望 0，实际 3"
+13_bug_loop_off_by_one,g2_semantic_bugs,循环边界 off-by-one (少算最后一列),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,3,3,3,0,1,3.066,0.375,10.615,14.056,target.mlir (未写回),"输出元素 C[0,3] 不等价：期望 6，实际 2"
+14_bug_output_transposed,g2_semantic_bugs,"输出索引写反 (C[i,j] -> C[j,i])",FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,3,1,1,0,1,3.306,0.38,6.768,10.453,target.mlir:12,"输出元素 C[0,1] 不等价：期望 4，实际 3"
+15_bug_wrong_scale_const,g2_semantic_bugs,常量折叠系数错误 (2*A+B 误为 3*A+B),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,5,0,0,0,1,3.439,0.248,3.791,7.477,target.mlir:13,"输出元素 C[0,0] 不等价：期望 6，实际 9"
+16_bug_gemm_k_truncated,g2_semantic_bugs,GEMM 归约维度 K 截断 (少累加最后一项),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,13,0,0,0,1,1.878,0.61,9.048,11.536,target.mlir:18,"输出元素 C[0,0] 不等价：期望 6，实际 0"
+17_bug_distributive_error,g2_semantic_bugs,代数重写错误 ((A+B)*2 误降级为 A*2+B),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,5,0,0,0,1,1.753,0.259,3.562,5.574,target.mlir:13,"输出元素 C[0,0] 不等价：期望 6，实际 3"
+18_bug_sub_operand_order,g2_semantic_bugs,减法操作数反序 (A-B 误降级为 B-A),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,3,0,0,0,1,2.636,0.389,7.922,10.947,target.mlir:12,"输出元素 C[0,0] 不等价：期望 3，实际 -3"
+19_mem_oob_read,g3_mem_protocol,"数组越界读取 (A[i, j+1] 超出列边界)",FAIL_MEMORY,FAIL_MEMORY,True,0,0,0,0,0,0,1.809,0.155,0.0,1.964,target.mlir:9,"[OUT_OF_BOUNDS] 越界访问 arg0[0, 4]（合法范围 0..3, 0..3）"
+20_mem_uninit_read,g3_mem_protocol,未初始化局部缓冲区读取 (memref.alloc),FAIL_MEMORY,FAIL_MEMORY,True,0,0,0,0,0,0,1.434,0.139,0.0,1.573,target.mlir:9,"[UNINITIALIZED_READ] 读取未初始化的局部缓冲区元素 local_3[0, 0]"
+21_mem_uaf_read,g3_mem_protocol,局部缓冲区释放后读取 (USE_AFTER_FREE),FAIL_MEMORY,FAIL_MEMORY,True,0,0,0,0,0,0,1.811,0.169,0.0,1.98,target.mlir:16,"[USE_AFTER_FREE] 释放后访问局部缓冲区 local_3[0, 0]（已于 target.mlir:13 释放）"
+22_proto_missing_release,g3_mem_protocol,硬件协议违规：缺少 accel.release 导致资源泄漏,FAIL_PROTOCOL,FAIL_PROTOCOL,True,0,0,0,0,0,0,1.828,0.652,0.0,2.479,target.mlir:6,[MISSING_RELEASE] 程序结束时硬件资源仍处于 CONFIGURED 状态，缺少 accel.release（配置于 target.mlir:6）
+23_proto_compute_no_config,g3_mem_protocol,硬件协议违规：未 config 即执行 accel.compute,FAIL_PROTOCOL,FAIL_PROTOCOL,True,0,0,0,0,0,0,2.905,0.273,0.0,3.178,target.mlir:8,[COMPUTE_WITHOUT_CONFIG] 在非法状态 UNINIT 下执行矩阵计算（必须先执行 accel.config）
+24_proto_double_config,g3_mem_protocol,硬件协议违规：重复执行 accel.config,FAIL_PROTOCOL,FAIL_PROTOCOL,True,0,0,0,0,0,0,10.839,0.18,0.0,11.019,target.mlir:7,[DOUBLE_CONFIG] 重复配置硬件资源（上次配置位于 target.mlir:6，尚未释放）
+25_unsup_linalg_matmul,g4_unsupported,未展开的高层算子 linalg.matmul,UNSUPPORTED,UNSUPPORTED,True,0,0,0,0,0,0,0.914,0.0,0.0,0.914,target.mlir:3,未建模的 MLIR 算子: linalg.matmul
+26_unsup_dynamic_shape,g4_unsupported,动态未知维度 memref<?x?xi32>,UNSUPPORTED,UNSUPPORTED,True,0,0,0,0,0,0,0.459,0.0,0.0,0.459,target.mlir:2,不支持动态维度 memref: memref<?x?xi32>
+27_unsup_float_type,g4_unsupported,未建模的双精度浮点类型 f64,UNSUPPORTED,UNSUPPORTED,True,0,0,0,0,0,0,0.449,0.0,0.0,0.449,target.mlir:2,未建模的元素类型: f64（当前仅支持 i32 / f32）
+28_unsup_scf_while,g4_unsupported,未支持的动态控制流 scf.while,UNSUPPORTED,UNSUPPORTED,True,0,0,0,0,0,0,0.455,0.0,0.0,0.455,target.mlir:3,未建模的 MLIR 算子: scf.while
+29_ew_relu_select,g1_valid,ReLU 激活降级 (arith.cmpi sgt + arith.select),PASS,PASS,True,16,4,16,16,0,0,1.192,0.254,0.016,1.462,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=16, Canon=0]，Z3 求解 0）"
+30_ew_clamp_if,g1_valid,"嵌套 scf.if 数据条件分支截断 Clamp [0, 10]",PASS,PASS,True,16,7,16,16,0,0,1.784,0.672,0.022,2.478,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=16, Canon=0]，Z3 求解 0）"
+31_gemm_tiled_guarded_5x5,g1_valid,非对齐 5x5 GEMM 2x2 分块 + scf.if 尾块边界保护,PASS,PASS,True,25,21,25,25,0,0,5.92,1.464,0.055,7.438,,"全部 25 个输出元素等价且内存/协议安全（Fast-Path 命中 25 [Struct=25, Canon=0]，Z3 求解 0）"
+32_fused_gemm_relu,g1_valid,融合算子 Fused GEMM(ikj 重排+交换) + ReLU,PASS,PASS,True,16,19,16,0,16,0,2.157,0.702,0.678,3.537,,"全部 16 个输出元素等价且内存/协议安全（Fast-Path 命中 16 [Struct=0, Canon=16]，Z3 求解 0）"
+33_bug_relu_wrong_pred,g2_semantic_bugs,ReLU 比较谓词误降级 (sgt -> slt),FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,4,0,0,0,1,0.961,0.18,4.172,5.313,target.mlir:12,"输出元素 C[0,0] 不等价：期望 1，实际 0"
+34_bug_tiled_guard_off_by_one,g2_semantic_bugs,非对齐分块尾块保护边界少 1 (< 5 误作 < 4),FAIL_SEMANTIC,FAIL_SEMANTIC,True,25,21,4,4,0,1,3.731,1.193,20.838,25.763,target.mlir:12,"输出元素 C[0,4] 不等价：期望 33，实际 0"
+35_bug_select_branch_swap,g2_semantic_bugs,arith.select 真假分支操作数写反,FAIL_SEMANTIC,FAIL_SEMANTIC,True,16,4,0,0,0,1,1.365,0.202,3.126,4.694,target.mlir:12,"输出元素 C[0,0] 不等价：期望 3，实际 0"
+36_mem_guard_oob_le,g3_mem_protocol,非对齐分块边界保护误用 <= 5 导致尾块数组越界,FAIL_MEMORY,FAIL_MEMORY,True,0,0,0,0,0,0,3.549,0.981,0.0,4.53,target.mlir:30,"[OUT_OF_BOUNDS] 越界访问 arg2[0, 5]（合法范围 0..4, 0..4）"
+37_fp32_matadd_direct,g1_valid,f32 单精度浮点矩阵加法直译,PASS,PASS,True,4,3,4,4,0,0,1.133,0.061,0.005,1.199,,"全部 4 个输出元素等价且内存/协议安全（Fast-Path 命中 4 [Struct=4, Canon=0]，Z3 求解 0）"
+38_fp32_matadd_commute,g1_valid,"f32 浮点加法交换律 (A+B -> B+A, Canon-FP)",PASS,PASS,True,4,3,4,0,4,0,0.971,0.058,0.021,1.05,,"全部 4 个输出元素等价且内存/协议安全（Fast-Path 命中 4 [Struct=0, Canon=4]，Z3 求解 0）"
+39_fp32_relu_cmpf,g1_valid,f32 浮点 ReLU 激活 (arith.cmpf ogt + select),PASS,PASS,True,4,4,4,4,0,0,1.091,0.064,0.004,1.158,,"全部 4 个输出元素等价且内存/协议安全（Fast-Path 命中 4 [Struct=4, Canon=0]，Z3 求解 0）"
+40_bug_fp32_assoc_reassoc,g2_semantic_bugs,f32 非法结合律重排 ((A+B)+C -> A+(B+C)) 舍入不等价,FAIL_SEMANTIC,FAIL_SEMANTIC,True,4,5,0,0,0,1,1.133,0.074,353.758,354.965,target.mlir:13,"输出元素 C[0,0] 不等价：期望 1.01412096e+31，实际 1.01412108e+31"
+41_bug_fp32_add_to_sub,g2_semantic_bugs,f32 浮点算子误替换 (addf -> subf),FAIL_SEMANTIC,FAIL_SEMANTIC,True,4,3,0,0,0,1,1.404,0.066,70.427,71.898,target.mlir:11,"输出元素 C[0,0] 不等价：期望 -7.2057594e+16，实际 1.83746865e+19"

@@ -210,7 +210,7 @@
   {
     "id": "27_unsup_float_type",
     "group": "g4_unsupported",
-    "description": "未建模的浮点元素类型 f32",
+    "description": "未建模的双精度浮点类型 f64",
     "expected": "UNSUPPORTED",
     "source": "benchmarks/g4_unsupported/27_unsup_float_type/source.tir",
     "target": "benchmarks/g4_unsupported/27_unsup_float_type/target.mlir"
@@ -286,5 +286,45 @@
     "expected": "FAIL_MEMORY",
     "source": "benchmarks/g3_mem_protocol/36_mem_guard_oob_le/source.tir",
     "target": "benchmarks/g3_mem_protocol/36_mem_guard_oob_le/target.mlir"
+  },
+  {
+    "id": "37_fp32_matadd_direct",
+    "group": "g1_valid",
+    "description": "f32 单精度浮点矩阵加法直译",
+    "expected": "PASS",
+    "source": "benchmarks/g1_valid/37_fp32_matadd_direct/source.tir",
+    "target": "benchmarks/g1_valid/37_fp32_matadd_direct/target.mlir"
+  },
+  {
+    "id": "38_fp32_matadd_commute",
+    "group": "g1_valid",
+    "description": "f32 浮点加法交换律 (A+B -> B+A, Canon-FP)",
+    "expected": "PASS",
+    "source": "benchmarks/g1_valid/38_fp32_matadd_commute/source.tir",
+    "target": "benchmarks/g1_valid/38_fp32_matadd_commute/target.mlir"
+  },
+  {
+    "id": "39_fp32_relu_cmpf",
+    "group": "g1_valid",
+    "description": "f32 浮点 ReLU 激活 (arith.cmpf ogt + select)",
+    "expected": "PASS",
+    "source": "benchmarks/g1_valid/39_fp32_relu_cmpf/source.tir",
+    "target": "benchmarks/g1_valid/39_fp32_relu_cmpf/target.mlir"
+  },
+  {
+    "id": "40_bug_fp32_assoc_reassoc",
+    "group": "g2_semantic_bugs",
+    "description": "f32 非法结合律重排 ((A+B)+C -> A+(B+C)) 舍入不等价",
+    "expected": "FAIL_SEMANTIC",
+    "source": "benchmarks/g2_semantic_bugs/40_bug_fp32_assoc_reassoc/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/40_bug_fp32_assoc_reassoc/target.mlir"
+  },
+  {
+    "id": "41_bug_fp32_add_to_sub",
+    "group": "g2_semantic_bugs",
+    "description": "f32 浮点算子误替换 (addf -> subf)",
+    "expected": "FAIL_SEMANTIC",
+    "source": "benchmarks/g2_semantic_bugs/41_bug_fp32_add_to_sub/source.tir",
+    "target": "benchmarks/g2_semantic_bugs/41_bug_fp32_add_to_sub/target.mlir"
   }
 ]

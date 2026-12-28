@@ -94,9 +94,9 @@ def test_combined_index_guard_and_condition(tmp_path: Path):
     assert rep.total_cells == 9
 
 
-def test_unsupported_float_returns_safe_status(tmp_path: Path):
+def test_unsupported_f64_returns_safe_status(tmp_path: Path):
     tir = tmp_path / "ok.tir"
-    mlir = tmp_path / "f32.mlir"
+    mlir = tmp_path / "f64.mlir"
     tir.write_text(
         """def f(A: T.Buffer((2, 2), "int32"), C: T.Buffer((2, 2), "int32")):
     for i in range(2):
@@ -107,7 +107,7 @@ def test_unsupported_float_returns_safe_status(tmp_path: Path):
     )
     mlir.write_text(
         """module {
-  func.func @f(%arg0: memref<2x2xf32>, %arg1: memref<2x2xf32>) {
+  func.func @f(%arg0: memref<2x2xf64>, %arg1: memref<2x2xf64>) {
     return
   }
 }

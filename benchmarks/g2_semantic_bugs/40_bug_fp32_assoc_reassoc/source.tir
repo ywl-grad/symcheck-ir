@@ -1,0 +1,4 @@
+def fp_add3(A: T.Buffer((2, 2), "float32"), B: T.Buffer((2, 2), "float32"), C: T.Buffer((2, 2), "float32"), Out: T.Buffer((2, 2), "float32")):
+    for i in range(2):
+        for j in range(2):
+            Out[i, j] = (A[i, j] + B[i, j]) + C[i, j]

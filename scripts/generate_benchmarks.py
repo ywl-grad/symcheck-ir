@@ -501,13 +501,13 @@ def main() -> None:
 """
     write_case("g4_unsupported", "26_unsup_dynamic_shape", "动态未知维度 memref<?x?xi32>", "UNSUPPORTED", tir_matadd(4), mlir_dyn, manifest)
 
-    mlir_f32 = """module {
-  func.func @float_add(%arg0: memref<4x4xf32>, %arg1: memref<4x4xf32>, %arg2: memref<4x4xf32>) {
+    mlir_f64 = """module {
+  func.func @float64_add(%arg0: memref<4x4xf64>, %arg1: memref<4x4xf64>, %arg2: memref<4x4xf64>) {
     return
   }
 }
 """
-    write_case("g4_unsupported", "27_unsup_float_type", "未建模的浮点元素类型 f32", "UNSUPPORTED", tir_matadd(4), mlir_f32, manifest)
+    write_case("g4_unsupported", "27_unsup_float_type", "未建模的双精度浮点类型 f64", "UNSUPPORTED", tir_matadd(4), mlir_f64, manifest)
 
     mlir_while = """module {
   func.func @while_loop(%arg0: memref<4x4xi32>, %arg1: memref<4x4xi32>, %arg2: memref<4x4xi32>) {
@@ -737,6 +737,104 @@ def main() -> None:
         "FAIL_MEMORY",
         tir_gemm(5),
         mlir_gemm_tiled_guarded_5x5(bound_i=5, pred="sle"),
+        manifest,
+    )
+
+    # ===== IEEE-754 单精度浮点 (f32) 扩展用例 (5 cases, 共 41 组) =====
+    tir_fp_add = """def fp_add(A: T.Buffer((2, 2), "float32"), B: T.Buffer((2, 2), "float32"), C: T.Buffer((2, 2), "float32")):
+    for i in range(2):
+        for j in range(2):
+            C[i, j] = A[i, j] + B[i, j]
+"""
+    mlir_fp_add = """module {
+  func.func @fp_add(%arg0: memref<2x2xf32>, %arg1: memref<2x2xf32>, %arg2: memref<2x2xf32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    scf.for %i = %c0 to %c2 step %c1 {
+      scf.for %j = %c0 to %c2 step %c1 {
+        %a = memref.load %arg0[%i, %j] : memref<2x2xf32>
+        %b = memref.load %arg1[%i, %j] : memref<2x2xf32>
+        %v = arith.addf %a, %b : f32
+        memref.store %v, %arg2[%i, %j] : memref<2x2xf32>
+      }
+    }
+    return
+  }
+}
+"""
+    write_case("g1_valid", "37_fp32_matadd_direct", "f32 单精度浮点矩阵加法直译", "PASS", tir_fp_add, mlir_fp_add, manifest)
+
+    mlir_fp_add_comm = mlir_fp_add.replace("arith.addf %a, %b", "arith.addf %b, %a")
+    write_case("g1_valid", "38_fp32_matadd_commute", "f32 浮点加法交换律 (A+B -> B+A, Canon-FP)", "PASS", tir_fp_add, mlir_fp_add_comm, manifest)
+
+    tir_fp_relu = """def fp_relu(A: T.Buffer((2, 2), "float32"), C: T.Buffer((2, 2), "float32")):
+    for i in range(2):
+        for j in range(2):
+            C[i, j] = A[i, j] if A[i, j] > 0.0 else 0.0
+"""
+    mlir_fp_relu = """module {
+  func.func @fp_relu(%arg0: memref<2x2xf32>, %arg1: memref<2x2xf32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %z = arith.constant 0.0 : f32
+    scf.for %i = %c0 to %c2 step %c1 {
+      scf.for %j = %c0 to %c2 step %c1 {
+        %a = memref.load %arg0[%i, %j] : memref<2x2xf32>
+        %cond = arith.cmpf ogt, %a, %z : f32
+        %v = arith.select %cond, %a, %z : f32
+        memref.store %v, %arg1[%i, %j] : memref<2x2xf32>
+      }
+    }
+    return
+  }
+}
+"""
+    write_case("g1_valid", "39_fp32_relu_cmpf", "f32 浮点 ReLU 激活 (arith.cmpf ogt + select)", "PASS", tir_fp_relu, mlir_fp_relu, manifest)
+
+    tir_fp_assoc = """def fp_add3(A: T.Buffer((2, 2), "float32"), B: T.Buffer((2, 2), "float32"), C: T.Buffer((2, 2), "float32"), Out: T.Buffer((2, 2), "float32")):
+    for i in range(2):
+        for j in range(2):
+            Out[i, j] = (A[i, j] + B[i, j]) + C[i, j]
+"""
+    mlir_fp_reassoc = """module {
+  func.func @fp_add3(%arg0: memref<2x2xf32>, %arg1: memref<2x2xf32>, %arg2: memref<2x2xf32>, %arg3: memref<2x2xf32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    scf.for %i = %c0 to %c2 step %c1 {
+      scf.for %j = %c0 to %c2 step %c1 {
+        %a = memref.load %arg0[%i, %j] : memref<2x2xf32>
+        %b = memref.load %arg1[%i, %j] : memref<2x2xf32>
+        %c = memref.load %arg2[%i, %j] : memref<2x2xf32>
+        %bc = arith.addf %b, %c : f32
+        %v = arith.addf %a, %bc : f32
+        memref.store %v, %arg3[%i, %j] : memref<2x2xf32>
+      }
+    }
+    return
+  }
+}
+"""
+    write_case(
+        "g2_semantic_bugs",
+        "40_bug_fp32_assoc_reassoc",
+        "f32 非法结合律重排 ((A+B)+C -> A+(B+C)) 舍入不等价",
+        "FAIL_SEMANTIC",
+        tir_fp_assoc,
+        mlir_fp_reassoc,
+        manifest,
+    )
+
+    mlir_fp_add_to_sub = mlir_fp_add.replace("arith.addf", "arith.subf")
+    write_case(
+        "g2_semantic_bugs",
+        "41_bug_fp32_add_to_sub",
+        "f32 浮点算子误替换 (addf -> subf)",
+        "FAIL_SEMANTIC",
+        tir_fp_add,
+        mlir_fp_add_to_sub,
         manifest,
     )
 

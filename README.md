@@ -6,9 +6,9 @@ SymCheck-IR 读入高层张量 IR（类 TileLang/TVM TIR）与降级后的中端
 
 ## 核心特性（v2.0）
 
-- **11 种位精确整型位向量原语**：覆盖加/减/乘、按位与/或/异或（`andi`/`ori`/`xori`）、左移/算术右移/逻辑右移（`shli`/`shrsi`/`shrui`）以及有符号极值（`minsi`/`maxsi`），均严格按 Z3 32-bit `QF_BV` 二进制补码语义建模。
+- **11 种位向量原语 + IEEE-754 `f32` 浮点与条件控制流**：覆盖 32 位整型算术/位运算/移位/极值、单精度浮点算术与比较（`addf`/`subf`/`mulf`/`cmpf`）以及 `scf.if`/`arith.cmpi`/`arith.select` 条件分支与符号 `ITE` 合并，按需自动在 Z3 `QF_BV` 与 `QF_FP` 间切换（支持 `--fp-mode ieee|bit_exact` 双口径）。
 - **全生命周期内存与协议安全分析**：在符号内存池中显式追踪越界访问（OOB）、未初始化读取（Uninit）、释放后使用（`memref.dealloc` / UAF）及双重释放（Double-Free）；结合 3 态加速器协议状态机拦截未释放锁、未配置即计算与重复配置等状态违例。
-- **结构快速路径 + 两阶段小整数反例 + DAG 求值追踪**：结构同构输出单元格通过 Hash-Consing DAG 节点 ID 常数时间短路；等价性失败时优先在 `[0, 3]` / `[-3, 3]` 小整数域内寻找人类可读反例，并自底向上回放反例输入下的 DAG 逐指令求值轨迹（附带精确源码行号）。
+- **三级快速路径 + 两阶段可读反例 + DAG 求值追踪**：依次执行字面结构签名（`Structural-FP`）与语义保真规范化签名（`Canonical-FP`：整型 $O(K\log K)$ AC 拍平，浮点严格仅做交换律排序防止结合律误判）；不等价时自动回退 Z3 求解可读反例并自底向上回放带行号的 DAG 求值轨迹。
 - **Agent-in-the-loop `--json` 诊断输出**：支持一键导出包含状态码、反例输入、源/目标表达式、DAG 求值轨迹与行号的结构化 JSON，便于下游 LLM/Agent 自动定位与修复编译器降级缺陷。
 
 ## 目录结构
@@ -46,7 +46,7 @@ uv pip install -r requirements.txt
 
 ## 一键复现全部实验与单元测试
 
-执行以下命令即可自动跑完 **36 组基准测试用例**、**梯度 A（2×2 ~ 32×32 三级 Fast-Path 消融）** 以及 **梯度 B（固定 4×4 输出、K=4 ~ 512 归约深度与峰值内存压测）**，并在终端打印汇总表、输出 `results/benchmark_results.csv`、`results/scaling_ablation.csv` 与 `results/k_depth_scaling.csv`：
+执行以下命令即可自动跑完 **41 组基准测试用例**、**梯度 A（2×2 ~ 32×32 三级 Fast-Path 消融）** 以及 **梯度 B（固定 4×4 输出、K=4 ~ 512 归约深度与峰值内存压测）**，并在终端打印汇总表、输出 `results/benchmark_results.csv`、`results/scaling_ablation.csv` 与 `results/k_depth_scaling.csv`：
 
 ```bash
 bash run_eval.sh
